@@ -37,6 +37,18 @@ export { moveStatement, type MoveDirection } from './move'
 export { duplicateNode } from './duplicate'
 
 export {
+  getNodeLink,
+  LINK_TARGETS,
+  nodeLinkBlockReason,
+  removeNodeLink,
+  setNodeLink,
+  validateLinkUrl,
+  type LinkTarget,
+  type NodeLinkInfo,
+  type UrlCheck
+} from './link'
+
+export {
   EDGE_CURVES,
   getEdgeAppearance,
   setEdgeArrow,
@@ -47,3 +59,5 @@ export {
   type EdgeHead,
   type EdgeLine
 } from './edge-style'
+
+export { countCustomColourNodes, resetColors } from './resetColors'

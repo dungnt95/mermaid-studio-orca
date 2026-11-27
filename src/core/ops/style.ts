@@ -62,7 +62,7 @@ function validateStyleProps(props: StyleProps): string | null {
   return null
 }
 
-function parseStyleDeclarations(raw: string): { entries: ParsedDecl[]; defaultSep: string } {
+export function parseStyleDeclarations(raw: string): { entries: ParsedDecl[]; defaultSep: string } {
   const entries: ParsedDecl[] = []
   let i = 0
   let sepBefore = ''
@@ -189,7 +189,7 @@ function mergeStyleProps(existingStyles: string, props: StyleProps): string {
   return serializeEntries(nextEntries)
 }
 
-function removeStyleKeys(existingStyles: string, keys: readonly string[]): string {
+export function removeStyleKeys(existingStyles: string, keys: readonly string[]): string {
   const { entries } = parseStyleDeclarations(existingStyles)
   const drop = new Set(keys)
   const remaining = entries.filter((entry) => !drop.has(entry.key))
@@ -200,7 +200,7 @@ function removeKnownStyleProps(existingStyles: string): string {
   return removeStyleKeys(existingStyles, KNOWN_STYLE_KEYS)
 }
 
-function toNormalizedDeclList(styles: string): string[] {
+export function toNormalizedDeclList(styles: string): string[] {
   const { entries } = parseStyleDeclarations(styles)
   return entries.map((e) => (e.key ? `${e.key}:${e.value.trim()}` : e.rawEntry))
 }

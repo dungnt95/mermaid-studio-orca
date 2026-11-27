@@ -14,6 +14,8 @@ export interface BorderMenuProps {
   /** Theme default colour (`#rrggbb`) shown on the Default swatch. */
   defaultColor: string | undefined
   style: StyleProps
+  /** True when the node renders with the theme default border and declares none of its own. */
+  isDefault: boolean
   onApplyStyle: (props: NodeStyleProps) => void
   onClose: () => void
 }
@@ -25,6 +27,7 @@ export interface BorderMenuProps {
  */
 export function BorderMenu({
   style,
+  isDefault,
   defaultColor,
   onApplyStyle,
   onClose
@@ -49,7 +52,7 @@ export function BorderMenu({
           reset={{
             label: defaultColor ? `Default border (${defaultColor})` : 'Default border',
             color: defaultColor,
-            selected: style.stroke === undefined && style['stroke-dasharray'] === undefined,
+            selected: isDefault,
             onReset: () => onApplyStyle({ stroke: null, 'stroke-dasharray': null })
           }}
           onPick={(hex) => {

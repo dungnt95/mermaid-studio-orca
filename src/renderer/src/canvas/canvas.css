@@ -8,11 +8,6 @@
   user-select: none;
 }
 
-.canvas-overlay.is-edit-mode {
-  background-image: radial-gradient(var(--border-strong) 1.15px, transparent 1.15px);
-  background-size: 18px 18px;
-}
-
 .canvas-overlay.is-connect-mode {
   cursor: crosshair;
 }
@@ -825,3 +820,36 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Marquee selection rectangle */
+.canvas-marquee {
+  position: absolute;
+  z-index: 7;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border: 1px solid var(--accent);
+}
+
+/* Multi-selection bounding box with 4 corner handles */
+.canvas-selection-bbox {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  box-sizing: border-box;
+}
+
+.canvas-selection-corner {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--accent);
+  background: var(--bg-surface);
+  border-radius: 2px;
+}
+
+.canvas-selection-corner.is-tl { left: -4px; top: -4px; }
+.canvas-selection-corner.is-tr { right: -4px; top: -4px; }
+.canvas-selection-corner.is-bl { left: -4px; bottom: -4px; }
+.canvas-selection-corner.is-br { right: -4px; bottom: -4px; }

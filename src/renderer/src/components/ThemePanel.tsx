@@ -6,6 +6,9 @@ interface ThemePanelProps {
   style: DiagramStyle
   readOnly: boolean
   onChange: (patch: DiagramStylePatch) => void
+  /** Nodes with their own colours (kept across theme changes). */
+  customColourCount?: number
+  onResetColors?: () => void
   onClose: () => void
 }
 
@@ -203,6 +206,8 @@ export function ThemePanel({
   style,
   readOnly,
   onChange,
+  customColourCount = 0,
+  onResetColors,
   onClose
 }: ThemePanelProps): React.JSX.Element {
   const [customs, setCustoms] = useState<CustomTheme[]>(loadCustomThemes)
@@ -403,6 +408,26 @@ export function ThemePanel({
           ))}
         </div>
       </fieldset>
+
+      {customColourCount > 0 && onResetColors && (
+        <div className="tp-reset" data-testid="custom-colours-row">
+          <p className="tp-empty" data-testid="custom-colours-note">
+            {customColourCount === 1
+              ? '1 node has custom colours'
+              : `${customColourCount} nodes have custom colours`}{' '}
+            — kept when you change theme.
+          </p>
+          <button
+            type="button"
+            className="tp-reset-btn"
+            data-testid="reset-colours"
+            disabled={readOnly}
+            onClick={onResetColors}
+          >
+            Reset custom colours
+          </button>
+        </div>
+      )}
 
       <fieldset className="tp-section" disabled={readOnly}>
         <legend className="tp-label">Diagram font</legend>

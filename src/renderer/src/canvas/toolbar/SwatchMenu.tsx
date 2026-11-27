@@ -115,7 +115,7 @@ export function ColorGrid({ color, onPick, colorLabel, reset }: ColorGridProps):
   const current = normalizeColor(color)
   const entries = [...PALETTE_ROW_1, ...PALETTE_ROW_2]
   const selectedHex = entries.find((p) => p.hex === current)?.hex
-  const isCustom = isHexColor(current) && selectedHex === undefined
+  const isCustom = isHexColor(current) && selectedHex === undefined && !reset.selected
   const firstTabbable = selectedHex ?? PALETTE_ROW_1[0].hex
   const swatch = (entry: PaletteColor): React.JSX.Element => (
     <Swatch
@@ -175,6 +175,8 @@ export interface SwatchMenuProps {
   /** Theme default text colour (`#rrggbb`) shown on the Default swatch. */
   defaultColor: string | undefined
   resetLabel: string
+  /** True when the effective colour is the theme default (defaults to `color === undefined`). */
+  isDefault?: boolean
   /** `null` = reset to the default colour (remove the declaration). */
   onSelect: (color: string | null) => void
   onClose: () => void
@@ -186,6 +188,7 @@ export function SwatchMenu({
   color,
   defaultColor,
   resetLabel,
+  isDefault,
   onSelect,
   onClose
 }: SwatchMenuProps): React.JSX.Element {
@@ -198,7 +201,7 @@ export function SwatchMenu({
         reset={{
           label: defaultColor ? `${resetLabel} (${defaultColor})` : resetLabel,
           color: defaultColor,
-          selected: color === undefined,
+          selected: isDefault ?? color === undefined,
           onReset: () => onSelect(null)
         }}
       />

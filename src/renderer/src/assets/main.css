@@ -762,9 +762,11 @@ html.dark .preview-pane[data-canvas-theme='light'] {
   position: relative;
   overflow: hidden;
   cursor: grab;
+  /* Canvas-space dot grid; --grid-* are set by PreviewPane on every panzoom change. */
   background-image: radial-gradient(var(--canvas-dot, var(--border-subtle)) 1px, transparent 1px);
+  background-size: var(--grid-size, 24px) var(--grid-size, 24px);
+  background-position: var(--grid-x, 0) var(--grid-y, 0);
   outline: none;
-  background-size: 18px 18px;
 }
 
 .preview-viewport.is-space-pan {

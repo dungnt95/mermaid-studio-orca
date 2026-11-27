@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "mermaid-studio",
   "name": "Mermaid Studio",
-  "version": "0.1.1",
-  "description": "WYSIWYG visual editor for Mermaid diagrams: edit flowcharts directly on the canvas — add, connect, restyle and drag nodes — with code and canvas kept in sync. Mermaid 12, Markdown fences, themes and SVG/PNG export. Unofficial; not affiliated with the Mermaid project.",
+  "version": "0.2.0",
+  "description": "WYSIWYG visual editor for Mermaid diagrams: edit flowcharts, sequence, state and mindmap diagrams directly on the canvas, with code and canvas kept in sync. Shapes, colours, manual layout, themes, Markdown fences and SVG/PNG export. Unofficial; not affiliated with the Mermaid project.",
   "author": {
     "name": "dungnt95",
     "url": "https://github.com/dungnt95"
@@ -17,11 +17,40 @@
   "execution": "sandboxed-ui",
   "pluginApi": 1,
   "icon": "icon.png",
+  "cover": {
+    "path": "media/cover.png",
+    "alt": "Mermaid Studio for Orca: \"Draw your Mermaid. Don’t just write it.\" with the code and canvas editor, plus sequence and state diagram previews."
+  },
   "screenshots": [
     {
       "path": "media/screenshot-1.png",
-      "alt": "Mermaid Studio showing a flowchart: code pane on the left, interactive canvas on the right.",
-      "caption": "Code and canvas side by side."
+      "alt": "Mermaid Studio with a node selected on the canvas, showing the floating toolbar, the shape palette and the Mermaid code beside it.",
+      "caption": "Edit the diagram directly; the Mermaid code follows.",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-2.png",
+      "alt": "The fill colour menu and the Shapes panel open on a flowchart node.",
+      "caption": "Shapes, fill, border and text colour on the node.",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-3.png",
+      "alt": "A flowchart in Manual layout mode with a node dragged to a new position and the Auto / Manual switch and layout engine menu visible.",
+      "caption": "Auto or Manual layout; positions are saved in the file.",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-4.png",
+      "alt": "A sequence diagram in light mode and a state diagram in dark mode, both in edit mode on the canvas.",
+      "caption": "Sequence and state diagrams on the canvas.",
+      "theme": "light"
+    },
+    {
+      "path": "media/screenshot-5.png",
+      "alt": "Mermaid Studio in a dark theme with the Theme panel open: built-in themes, Classic or Hand-drawn style and diagram fonts.",
+      "caption": "Themes, hand-drawn style and dark mode.",
+      "theme": "dark"
     }
   ],
   "contributes": {

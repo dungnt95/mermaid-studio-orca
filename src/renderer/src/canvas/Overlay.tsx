@@ -6,6 +6,8 @@ import type { LayoutMode } from '../../../core/layout'
 import {
   EDGE_CURVES,
   getEdgeAppearance,
+  getNodeLink,
+  nodeLinkBlockReason,
   type FlowDirection,
   type StyleProps
 } from '../../../core/ops'
@@ -26,6 +28,15 @@ import './canvas.css'
 import { setPositionsEffect } from '../components/positionsField'
 import { clonePositions, intersectBoxBoundary, MANUAL_GRID_SIZE, snapToGrid } from './manualLayout'
 import {
+  hitTestMarquee,
+  normalizeRect,
+  nudgeStep,
+  resolveMoveSet,
+  snapGroupDelta,
+  type RectLike
+} from './groupMove'
+import {
+  buildOpContext,
   dispatchPatches,
   runOp,
   type CanvasOps,
@@ -51,7 +62,8 @@ import { DIRECTIONS, normalizeNodeShape } from './shapeMeta'
 import { SHAPE_DRAG_MIME, ShapeSidebar } from './ShapeSidebar'
 import { ClusterToolbar } from './toolbar/ClusterToolbar'
 import { EdgeToolbar, type EdgeAppearanceInfo, type EdgeMenuKind } from './toolbar/EdgeToolbar'
-import { readNodeThemeDefaults } from './toolbar/themeDefaults'
+import { withDerivedStroke } from './toolbar/menuStyle'
+import { readEffectiveNodeStyle, readNodeThemeDefaults } from './toolbar/themeDefaults'
 import { NodeToolbar, type NodeMenuKind } from './toolbar/NodeToolbar'
 
 export interface OverlayProps {
@@ -102,6 +114,12 @@ export interface OverlayProps {
   /** Called when a node drag finishes in Manual mode with its final SVG-space center. */
   onCommitNodeDrag?: (nodeId: string, position: { x: number; y: number }) => void
   /**
+   * Called when several nodes move together (multi-selection, subgraph, arrow nudge): ids plus the
+   * shared SVG-space delta, committed as ONE undoable step. In Auto layout the host first switches
+   * to Manual seeded with the rendered positions.
+   */
+  onCommitNodesMove?: (nodeIds: readonly string[], delta: { dx: number; dy: number }) => void
+  /**
    * Manual mode: lays out every node of a candidate diagram text with the current auto engine.
    * A direction change uses it so the new direction re-arranges the nodes (one undo step).
    */
@@ -118,6 +136,39 @@ export interface OverlayProps {
     deletedNodeIds: string[]
     renamedNodeIds: Record<string, string>
   }) => readonly StateEffect<unknown>[]
+}
+
+interface DragMoveState {
+  /** Anchor node: its position drives snapping for the whole group. */
+  nodeId: string
+  startClientX: number
+  startClientY: number
+  startSvgPos: { x: number; y: number }
+  targetSvgPos: { x: number; y: number }
+  /** Snapped group translation in root-SVG space. */
+  delta: { dx: number; dy: number }
+  moved: boolean
+  /** Lone node drag: commits through `onCommitNodeDrag`. */
+  single: boolean
+  moveIds: string[]
+  movedIds: Set<string>
+  moveEls: Array<{ el: Element; orig: string }>
+  /** Subgraph boxes translated live together with their members. */
+  clusterEls: Array<{ el: Element; orig: string }>
+  /** Selection applied on commit when the dragged item was not selected yet. */
+  selectAfter: CanvasSelection | null
+  invMatrix: { a: number; b: number; c: number; d: number }
+  svgNodeSizes: Map<string, { hw: number; hh: number }>
+  svgNodeCenters: Map<string, { x: number; y: number }>
+  incidentEdges: Array<{
+    fromId: string
+    toId: string
+    pathEl: Element
+    origPathD: string
+    origPathTransform: string
+    labelEl: Element | null
+    origLabelTransform: string
+  }>
 }
 
 type HandleSide = 'top' | 'right' | 'bottom' | 'left'
@@ -461,6 +512,7 @@ export function Overlay({
   layoutMode = 'auto',
   manualPositions,
   onCommitNodeDrag,
+  onCommitNodesMove,
   onNodesDeleted,
   layoutForText,
   onRevealInCode,
@@ -500,27 +552,16 @@ export function Overlay({
   const busyOpRef = useRef(false)
   const overlayRef = useRef<HTMLDivElement>(null)
   const suppressNextClickRef = useRef(false)
-  const dragMoveRef = useRef<{
-    nodeId: string
-    startClientX: number
-    startClientY: number
-    startSvgPos: { x: number; y: number }
-    targetSvgPos: { x: number; y: number }
-    moved: boolean
-    nodeEl: Element
-    origNodeTransform: string
-    invMatrix: { a: number; b: number; c: number; d: number }
-    svgNodeSizes: Map<string, { hw: number; hh: number }>
-    svgNodeCenters: Map<string, { x: number; y: number }>
-    incidentEdges: Array<{
-      fromId: string
-      toId: string
-      pathEl: Element
-      origPathD: string
-      origPathTransform: string
-      labelEl: Element | null
-      origLabelTransform: string
-    }>
+  const dragMoveRef = useRef<DragMoveState | null>(null)
+  const [marquee, setMarquee] = useState<RectLike | null>(null)
+  const [marqueeActive, setMarqueeActive] = useState(false)
+  const marqueeRef = useRef<{
+    startX: number
+    startY: number
+    additive: boolean
+    base: CanvasSelection
+    active: boolean
+    key: string
   } | null>(null)
   const editMode = readOnlyReason ? false : (editModeProp ?? internalEditMode)
   const rawSelection = selectionProp ?? internalSelection
@@ -1475,6 +1516,10 @@ export function Overlay({
         downPos = null
         return
       }
+      if (suppressNextClickRef.current || e.shiftKey || e.metaKey || e.ctrlKey) {
+        downPos = null
+        return
+      }
       if (downPos) {
         const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y)
         downPos = null
@@ -1565,9 +1610,26 @@ export function Overlay({
     }
   }, [containerEl, dragFromId, executeOp, nodeBoxes, ops.connect])
 
-  // Manual-mode live node drag listeners
+  // Live drag of one node, a multi-selection or a whole subgraph (no re-render per frame)
   useEffect(() => {
     if (!draggingNodeId) return
+
+    const restore = (st: DragMoveState): void => {
+      for (const m of [...st.moveEls, ...st.clusterEls]) {
+        if (m.orig) m.el.setAttribute('transform', m.orig)
+        else m.el.removeAttribute('transform')
+      }
+      for (const edge of st.incidentEdges) {
+        if (edge.origPathD) edge.pathEl.setAttribute('d', edge.origPathD)
+        if (edge.origPathTransform) edge.pathEl.setAttribute('transform', edge.origPathTransform)
+        else edge.pathEl.removeAttribute('transform')
+        if (edge.labelEl) {
+          if (edge.origLabelTransform)
+            edge.labelEl.setAttribute('transform', edge.origLabelTransform)
+          else edge.labelEl.removeAttribute('transform')
+        }
+      }
+    }
 
     const onPointerMove = (e: PointerEvent): void => {
       const st = dragMoveRef.current
@@ -1579,33 +1641,28 @@ export function Overlay({
 
       const svgDx = st.invMatrix.a * screenDx + st.invMatrix.c * screenDy
       const svgDy = st.invMatrix.b * screenDx + st.invMatrix.d * screenDy
-      const rawX = st.startSvgPos.x + svgDx
-      const rawY = st.startSvgPos.y + svgDy
-      const nextX = e.altKey ? rawX : snapToGrid(rawX)
-      const nextY = e.altKey ? rawY : snapToGrid(rawY)
-      st.targetSvgPos = { x: nextX, y: nextY }
+      // Snap by the anchor's offset so the group keeps its relative layout.
+      const { dx, dy } = snapGroupDelta(st.startSvgPos, { dx: svgDx, dy: svgDy }, !e.altKey)
+      st.delta = { dx, dy }
+      st.targetSvgPos = { x: st.startSvgPos.x + dx, y: st.startSvgPos.y + dy }
 
-      const appliedDx = nextX - st.startSvgPos.x
-      const appliedDy = nextY - st.startSvgPos.y
-      const nextTransform = `translate(${appliedDx}, ${appliedDy}) ${st.origNodeTransform}`.trim()
-      st.nodeEl.setAttribute('transform', nextTransform)
+      const shift = `translate(${dx}, ${dy})`
+      for (const m of [...st.moveEls, ...st.clusterEls]) {
+        m.el.setAttribute('transform', `${shift} ${m.orig}`.trim())
+      }
 
+      const centerOf = (id: string): { x: number; y: number } => {
+        const c = st.svgNodeCenters.get(id) ?? { x: 0, y: 0 }
+        return st.movedIds.has(id) ? { x: c.x + dx, y: c.y + dy } : c
+      }
       for (const edge of st.incidentEdges) {
-        if (edge.fromId === edge.toId) {
-          edge.pathEl.setAttribute(
-            'transform',
-            `translate(${appliedDx}, ${appliedDy}) ${edge.origPathTransform}`.trim()
-          )
+        if (st.movedIds.has(edge.fromId) && st.movedIds.has(edge.toId)) {
+          edge.pathEl.setAttribute('transform', `${shift} ${edge.origPathTransform}`.trim())
+          edge.labelEl?.setAttribute('transform', `${shift} ${edge.origLabelTransform}`.trim())
           continue
         }
-        const pFrom =
-          edge.fromId === st.nodeId
-            ? st.targetSvgPos
-            : (st.svgNodeCenters.get(edge.fromId) ?? st.targetSvgPos)
-        const pTo =
-          edge.toId === st.nodeId
-            ? st.targetSvgPos
-            : (st.svgNodeCenters.get(edge.toId) ?? st.targetSvgPos)
+        const pFrom = centerOf(edge.fromId)
+        const pTo = centerOf(edge.toId)
         const szFrom = st.svgNodeSizes.get(edge.fromId) ?? { hw: 40, hh: 22 }
         const szTo = st.svgNodeSizes.get(edge.toId) ?? { hw: 40, hh: 22 }
         const c0 = intersectBoxBoundary(pFrom.x, pFrom.y, szFrom.hw, szFrom.hh, pTo.x, pTo.y)
@@ -1633,25 +1690,29 @@ export function Overlay({
         suppressNextClickRef.current = false
       }, 0)
 
-      if (st.targetSvgPos.x === st.startSvgPos.x && st.targetSvgPos.y === st.startSvgPos.y) {
-        if (st.origNodeTransform) st.nodeEl.setAttribute('transform', st.origNodeTransform)
-        else st.nodeEl.removeAttribute('transform')
-        for (const edge of st.incidentEdges) {
-          if (edge.origPathD) edge.pathEl.setAttribute('d', edge.origPathD)
-          if (edge.origPathTransform) edge.pathEl.setAttribute('transform', edge.origPathTransform)
-          else edge.pathEl.removeAttribute('transform')
-          if (edge.labelEl) {
-            if (edge.origLabelTransform)
-              edge.labelEl.setAttribute('transform', edge.origLabelTransform)
-            else edge.labelEl.removeAttribute('transform')
-          }
-        }
+      if (st.delta.dx === 0 && st.delta.dy === 0) {
+        restore(st)
         setResizeTick((t) => t + 1)
         return
       }
 
-      updateSelection({ nodes: [st.nodeId], edges: [] })
-      onCommitNodeDrag?.(st.nodeId, st.targetSvgPos)
+      if (st.single) {
+        updateSelection({ nodes: [st.nodeId], edges: [] })
+        onCommitNodeDrag?.(st.nodeId, st.targetSvgPos)
+        return
+      }
+      // Auto: the host seeds Manual from the RENDERED positions, so drop the live preview first
+      // (otherwise the seed would already contain the delta and it would be applied twice).
+      if (layoutMode !== 'manual') restore(st)
+      if (st.selectAfter) updateSelection(st.selectAfter)
+      if (onCommitNodesMove) {
+        onCommitNodesMove(st.moveIds, st.delta)
+      } else if (onCommitNodeDrag) {
+        for (const id of st.moveIds) {
+          const c = st.svgNodeCenters.get(id)
+          if (c) onCommitNodeDrag(id, { x: c.x + st.delta.dx, y: c.y + st.delta.dy })
+        }
+      }
     }
 
     window.addEventListener('pointermove', onPointerMove)
@@ -1660,7 +1721,103 @@ export function Overlay({
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
     }
-  }, [draggingNodeId, onCommitNodeDrag, updateSelection])
+  }, [draggingNodeId, layoutMode, onCommitNodeDrag, onCommitNodesMove, updateSelection])
+
+  // Marquee selection: keep the freshest geometry/selection reachable from window listeners.
+  const marqueeLatestRef = useRef({ nodeBoxes, clusterBoxes, updateSelection, selection })
+  useLayoutEffect(() => {
+    marqueeLatestRef.current = { nodeBoxes, clusterBoxes, updateSelection, selection }
+  })
+
+  const startMarquee = useCallback(
+    (clientX: number, clientY: number, additive: boolean): void => {
+      if (!containerEl) return
+      const rect = containerEl.getBoundingClientRect()
+      marqueeRef.current = {
+        startX: clientX - rect.left + containerEl.scrollLeft,
+        startY: clientY - rect.top + containerEl.scrollTop,
+        additive,
+        base: additive ? marqueeLatestRef.current.selection : EMPTY_SELECTION,
+        active: false,
+        key: ''
+      }
+      setMarqueeActive(true)
+    },
+    [containerEl]
+  )
+
+  // Pointer-down on EMPTY canvas starts a marquee instead of a pan (Space / wheel still pan).
+  useEffect(() => {
+    if (!editMode || !containerEl || spacePanning) return
+    const onDown = (e: PointerEvent): void => {
+      if (e.button !== 0 || e.pointerType === 'touch') return
+      const t = e.target as Element | null
+      if (
+        !t ||
+        t.closest(
+          '.panzoom-exclude, .canvas-mode-bar, button, input, select, textarea, [contenteditable]'
+        )
+      ) {
+        return
+      }
+      e.stopPropagation()
+      e.preventDefault()
+      containerEl.focus({ preventScroll: true })
+      startMarquee(e.clientX, e.clientY, e.shiftKey || e.metaKey || e.ctrlKey)
+    }
+    containerEl.addEventListener('pointerdown', onDown, true)
+    return () => containerEl.removeEventListener('pointerdown', onDown, true)
+  }, [containerEl, editMode, spacePanning, startMarquee])
+
+  useEffect(() => {
+    if (!marqueeActive || !containerEl) return
+    const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
+      const rect = containerEl.getBoundingClientRect()
+      return {
+        x: clientX - rect.left + containerEl.scrollLeft,
+        y: clientY - rect.top + containerEl.scrollTop
+      }
+    }
+    const onMove = (e: PointerEvent): void => {
+      const m = marqueeRef.current
+      if (!m) return
+      const pt = toLocal(e.clientX, e.clientY)
+      if (!m.active && Math.hypot(pt.x - m.startX, pt.y - m.startY) < 4) return
+      m.active = true
+      const rect = normalizeRect(m.startX, m.startY, pt.x, pt.y)
+      setMarquee(rect)
+      const latest = marqueeLatestRef.current
+      const hits = hitTestMarquee(rect, latest.nodeBoxes, latest.clusterBoxes)
+      const nodes = m.additive ? [...new Set([...m.base.nodes, ...hits.nodes])] : hits.nodes
+      const clusters = m.additive
+        ? [...new Set([...(m.base.clusters ?? []), ...hits.clusters])]
+        : hits.clusters
+      const key = `${nodes.join(',')}|${clusters.join(',')}`
+      if (key === m.key) return
+      m.key = key
+      latest.updateSelection({ nodes, edges: m.additive ? m.base.edges : [], clusters })
+    }
+    const onEnd = (): void => {
+      const m = marqueeRef.current
+      marqueeRef.current = null
+      setMarquee(null)
+      setMarqueeActive(false)
+      if (m?.active) {
+        suppressNextClickRef.current = true
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false
+        }, 0)
+      }
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onEnd)
+    window.addEventListener('pointercancel', onEnd)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onEnd)
+      window.removeEventListener('pointercancel', onEnd)
+    }
+  }, [containerEl, marqueeActive])
   // Keyboard shortcuts when edit mode is active
   // Keyboard shortcuts when edit mode is active (scope: 'canvas' from shortcuts.ts)
   useEffect(() => {
@@ -1855,21 +2012,23 @@ export function Overlay({
           e.key === 'ArrowLeft' ||
           e.key === 'ArrowRight')
       ) {
-        if (layoutMode === 'manual' && selection.nodes.length > 0 && onCommitNodeDrag) {
+        if (
+          layoutMode === 'manual' &&
+          (selection.nodes.length > 0 || (selection.clusters?.length ?? 0) > 0) &&
+          (onCommitNodesMove || onCommitNodeDrag)
+        ) {
           e.preventDefault()
-          const step = e.shiftKey ? 10 : 1
+          const step = nudgeStep(e.shiftKey)
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
           const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
-          for (const nodeId of selection.nodes) {
-            let basePos = manualPositions?.[nodeId]
-            if (!basePos && located) {
-              const el = located.nodes.get(nodeId)
-              const tAttr = el?.getAttribute('transform') ?? ''
-              const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(tAttr)
-              basePos = m ? { x: Number(m[1]), y: Number(m[2]) } : { x: 0, y: 0 }
-            }
-            if (basePos) {
-              onCommitNodeDrag(nodeId, { x: basePos.x + dx, y: basePos.y + dy })
+          const ids = resolveMoveSet(selection, model.subgraphs).nodes
+          if (onCommitNodesMove) {
+            // ONE undo step for the whole selection
+            onCommitNodesMove(ids, { dx, dy })
+          } else if (onCommitNodeDrag) {
+            for (const nodeId of ids) {
+              const basePos = manualPositions?.[nodeId]
+              if (basePos) onCommitNodeDrag(nodeId, { x: basePos.x + dx, y: basePos.y + dy })
             }
           }
         }
@@ -1890,7 +2049,9 @@ export function Overlay({
     located,
     manualPositions,
     model.nodes,
+    model.subgraphs,
     onCommitNodeDrag,
+    onCommitNodesMove,
     openClusterInlineEdit,
     openEdgeInlineEdit,
     openMenu,
@@ -1901,6 +2062,7 @@ export function Overlay({
     ops.moveStatement,
     ops.ungroupSubgraph,
     revealSelectionInCode,
+    selection,
     selection.clusters,
     containerEl,
     readOnlyReason,
@@ -1910,12 +2072,48 @@ export function Overlay({
     updateSelection
   ])
 
-  const startNodeMoveDrag = (nodeId: string, e: React.PointerEvent): void => {
-    if (layoutMode !== 'manual' || !editMode || spacePanning) return
-    if (e.button !== 0 || e.shiftKey) return
-    if (!located || !svgRoot || !containerEl) return
-    const nodeEl = located.nodes.get(nodeId)
-    if (!nodeEl) return
+  /**
+   * Starts a live drag of one node, the whole multi-selection, or a subgraph with all its
+   * (recursively nested) members. Returns false when no drag was started.
+   */
+  const startMoveDrag = (
+    target: { nodeId: string } | { clusterId: string },
+    e: React.PointerEvent
+  ): boolean => {
+    if (!editMode || spacePanning) return false
+    if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return false
+    if (!located || !svgRoot || !containerEl) return false
+
+    const itemCount = selection.nodes.length + (selection.clusters?.length ?? 0)
+    let moveSet: { nodes: string[]; clusters: string[] }
+    let selectAfter: CanvasSelection | null = null
+    let single = false
+    let inMultiSelection: boolean
+    if ('nodeId' in target) {
+      inMultiSelection = selection.nodes.includes(target.nodeId) && itemCount > 1
+      if (inMultiSelection) {
+        moveSet = resolveMoveSet(selection, model.subgraphs)
+      } else {
+        moveSet = { nodes: [target.nodeId], clusters: [] }
+        single = true
+      }
+    } else {
+      const selected = selection.clusters?.includes(target.clusterId) ?? false
+      inMultiSelection = selected && itemCount > 1
+      const base: CanvasSelection = selected
+        ? selection
+        : { nodes: [], edges: [], clusters: [target.clusterId] }
+      moveSet = resolveMoveSet(base, model.subgraphs)
+      if (!selected) selectAfter = base
+    }
+    // Auto layout: only a multi-selection drag (it switches to Manual on drop).
+    if (layoutMode !== 'manual' && !inMultiSelection) return false
+
+    const movable = moveSet.nodes.filter((id) => located.nodes.has(id))
+    if (movable.length === 0) return false
+    const anchorId = 'nodeId' in target ? target.nodeId : movable[0]
+    const anchorEl = located.nodes.get(anchorId)
+    if (!anchorEl) return false
 
     e.stopPropagation()
     setOpenMenu(null)
@@ -1966,10 +2164,11 @@ export function Overlay({
       }
     }
 
-    const startSvgPos = svgNodeCenters.get(nodeId) ?? { x: 0, y: 0 }
-    const incidentEdges: NonNullable<typeof dragMoveRef.current>['incidentEdges'] = []
+    const movedIds = new Set(movable)
+    const startSvgPos = svgNodeCenters.get(anchorId) ?? { x: 0, y: 0 }
+    const incidentEdges: DragMoveState['incidentEdges'] = []
     for (const edge of model.edges) {
-      if (edge.from !== nodeId && edge.to !== nodeId) continue
+      if (!movedIds.has(edge.from) && !movedIds.has(edge.to)) continue
       const pathEl = located.edgesByIndex.get(edge.index)
       if (!pathEl) continue
       const labelEl = located.edgeLabelsByIndex.get(edge.index) ?? null
@@ -1984,21 +2183,37 @@ export function Overlay({
       })
     }
 
+    const moveEls = movable.map((id) => {
+      const el = located.nodes.get(id) as Element
+      return { el, orig: el.getAttribute('transform') ?? '' }
+    })
+    const clusterEls: DragMoveState['clusterEls'] = []
+    for (const id of moveSet.clusters) {
+      const el = located.clusters.get(id)
+      if (el) clusterEls.push({ el, orig: el.getAttribute('transform') ?? '' })
+    }
+
     dragMoveRef.current = {
-      nodeId,
+      nodeId: anchorId,
       startClientX: e.clientX,
       startClientY: e.clientY,
       startSvgPos,
       targetSvgPos: startSvgPos,
+      delta: { dx: 0, dy: 0 },
       moved: false,
-      nodeEl,
-      origNodeTransform: nodeEl.getAttribute('transform') ?? '',
+      single,
+      moveIds: movable,
+      movedIds,
+      moveEls,
+      clusterEls,
+      selectAfter,
       invMatrix,
       svgNodeSizes,
       svgNodeCenters,
       incidentEdges
     }
-    setDraggingNodeId(nodeId)
+    setDraggingNodeId(anchorId)
+    return true
   }
 
   /** Root-SVG-space center and half size of a rendered node (Manual-layout coordinates). */
@@ -2197,9 +2412,10 @@ export function Overlay({
   const selectionAnchorBox = useMemo(() => {
     if (!editMode) return null
     if (selection.nodes.length > 0) {
-      const boxes = selection.nodes
-        .map((id) => nodeBoxes.get(id))
-        .filter((b): b is Box => Boolean(b))
+      const boxes = [
+        ...selection.nodes.map((id) => nodeBoxes.get(id)),
+        ...(selection.clusters ?? []).map((id) => clusterBoxes.get(id))
+      ].filter((b): b is Box => Boolean(b))
       return unionBoxes(boxes)
     }
     if (selection.edges.length > 0) {
@@ -2238,11 +2454,23 @@ export function Overlay({
     selection.nodes
   ])
 
+  // ONE bounding box around a multi-selection (nodes and subgraphs).
+  const groupBox = useMemo(() => {
+    const count = selection.nodes.length + (selection.clusters?.length ?? 0)
+    if (!editMode || count < 2) return null
+    const boxes = [
+      ...selection.nodes.map((id) => nodeBoxes.get(id)),
+      ...(selection.clusters ?? []).map((id) => clusterBoxes.get(id))
+    ].filter((b): b is Box => Boolean(b))
+    return unionBoxes(boxes)
+  }, [clusterBoxes, editMode, nodeBoxes, selection.clusters, selection.nodes])
+
   const toolbarPos = useMemo(() => {
     if (!selectionAnchorBox) return null
     // A single selected node carries '+' buttons; keep the toolbar clear of the ones it faces.
     const single = selection.nodes.length === 1 && !selection.edges.length
-    const clearTop = single && addOnTop ? 34 : 0
+    const multi = selection.nodes.length + (selection.clusters?.length ?? 0) > 1
+    const clearTop = single && addOnTop ? 34 : multi ? 6 : 0
     const clearBottom = single && addOnBottom ? 34 : 0
     const placeBelow = selectionAnchorBox.y < 72 + clearTop
     const top = placeBelow
@@ -2289,6 +2517,23 @@ export function Overlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [hasNodeSelection, svgRoot, model]
   )
+  const primaryNodeEl = hasNodeSelection ? (located?.nodes.get(selection.nodes[0]) ?? null) : null
+  // Effective rendered colours (classDef / linkStyle-independent / themeVariables / style elsewhere),
+  // read once per selection + render.
+  const primaryEffectiveStyle = useMemo(
+    () => readEffectiveNodeStyle(primaryNodeEl),
+    // `model` changes whenever the diagram re-renders (theme included); `primaryNodeEl` is the live node.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [primaryNodeEl, svgRoot, model]
+  )
+  const primaryLinkState = useMemo(() => {
+    if (selection.nodes.length !== 1) return { link: null, blockedReason: null }
+    const ctx = buildOpContext(text)
+    return {
+      link: getNodeLink(ctx, selection.nodes[0]),
+      blockedReason: nodeLinkBlockReason(ctx, selection.nodes[0])
+    }
+  }, [text, selection.nodes])
   const primaryNodeStyle = parseStyleProps(
     model.styles.findLast((style) => style.targetId === selection.nodes[0])?.styles
   )
@@ -2547,8 +2792,40 @@ export function Overlay({
                 aria-pressed={isSelected}
                 className={`canvas-cluster-hit panzoom-exclude ${isSelected ? 'is-selected' : ''}`}
                 style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 || spacePanning) return
+                  const additive = e.shiftKey || e.metaKey || e.ctrlKey
+                  if (!additive) {
+                    const rect = e.currentTarget.getBoundingClientRect()
+                    const scale = safePanzoomScale(panzoomTransform.scale)
+                    const lx = e.clientX - rect.left
+                    const ly = e.clientY - rect.top
+                    const edge = 8
+                    const inZone =
+                      ly <= Math.max(28, 32 * scale) ||
+                      ly >= rect.height - edge ||
+                      lx <= edge ||
+                      lx >= rect.width - edge
+                    if ((isSelected || inZone) && startMoveDrag({ clusterId }, e)) return
+                  }
+                  e.stopPropagation()
+                  e.preventDefault()
+                  startMarquee(e.clientX, e.clientY, additive)
+                }}
                 onClick={(e) => {
                   e.stopPropagation()
+                  if (suppressNextClickRef.current) return
+                  if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                    const cur = selection.clusters ?? []
+                    updateSelection({
+                      nodes: selection.nodes,
+                      edges: selection.edges,
+                      clusters: cur.includes(clusterId)
+                        ? cur.filter((id) => id !== clusterId)
+                        : [...cur, clusterId]
+                    })
+                    return
+                  }
                   updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
                 }}
                 onDoubleClick={(e) => {
@@ -2584,7 +2861,7 @@ export function Overlay({
                 }}
                 onMouseEnter={() => setHoveredNodeId(nodeId)}
                 onMouseLeave={() => setHoveredNodeId((prev) => (prev === nodeId ? null : prev))}
-                onPointerDown={(e) => startNodeMoveDrag(nodeId, e)}
+                onPointerDown={(e) => startMoveDrag({ nodeId }, e)}
                 onClick={(e) => {
                   e.stopPropagation()
                   if (suppressNextClickRef.current) return
@@ -2600,13 +2877,14 @@ export function Overlay({
                     }
                     return
                   }
-                  if (e.shiftKey) {
+                  if (e.shiftKey || e.metaKey || e.ctrlKey) {
                     const exists = selection.nodes.includes(nodeId)
                     updateSelection({
                       nodes: exists
                         ? selection.nodes.filter((id) => id !== nodeId)
                         : [...selection.nodes, nodeId],
-                      edges: selection.edges
+                      edges: selection.edges,
+                      clusters: selection.clusters
                     })
                   } else {
                     updateSelection({ nodes: [nodeId], edges: [] })
@@ -2620,6 +2898,41 @@ export function Overlay({
               />
             )
           })}
+
+          {/* Multi-selection: ONE bounding box with 4 corner handles (each node keeps its outline) */}
+          {groupBox && (
+            <div
+              className="canvas-selection-bbox"
+              data-testid="canvas-selection-bbox"
+              aria-hidden="true"
+              style={{
+                left: groupBox.x,
+                top: groupBox.y,
+                width: groupBox.width,
+                height: groupBox.height
+              }}
+            >
+              <span className="canvas-selection-corner is-tl" />
+              <span className="canvas-selection-corner is-tr" />
+              <span className="canvas-selection-corner is-bl" />
+              <span className="canvas-selection-corner is-br" />
+            </div>
+          )}
+
+          {/* Marquee selection rectangle */}
+          {marquee && (
+            <div
+              className="canvas-marquee"
+              data-testid="canvas-marquee"
+              aria-hidden="true"
+              style={{
+                left: marquee.x,
+                top: marquee.y,
+                width: marquee.width,
+                height: marquee.height
+              }}
+            />
+          )}
 
           {/* 4 side handles + '+' addNode button on single selected node */}
           {singleNodeId && singleNodeBox && !inlineEdit && (
@@ -2800,9 +3113,7 @@ export function Overlay({
 
           {/* Contextual floating toolbar */}
           {toolbarPos &&
-            (selection.nodes.length > 0 ||
-              selection.edges.length > 0 ||
-              (selection.clusters?.length ?? 0) > 0) &&
+            (selection.nodes.length > 0 || selection.edges.length > 0 || primaryCluster) &&
             !dragConnect && (
               <div
                 className="canvas-floating-toolbar panzoom-exclude"
@@ -2842,10 +3153,25 @@ export function Overlay({
                     selectedNodeIds={selection.nodes}
                     currentNodeShape={currentNodeShape}
                     primaryNodeStyle={primaryNodeStyle}
+                    effectiveStyle={primaryEffectiveStyle}
                     themeDefaults={nodeThemeDefaults}
                     subgraphs={model.subgraphs}
                     openMenu={openMenu as NodeMenuKind}
                     connectModeActive={connectFromId !== null}
+                    link={primaryLinkState.link}
+                    linkBlockedReason={primaryLinkState.blockedReason}
+                    onSetLink={(value) => {
+                      setOpenMenu(null)
+                      if (selection.nodes.length === 1) {
+                        void executeOp(ops.setNodeLink, { id: selection.nodes[0], ...value })
+                      }
+                    }}
+                    onRemoveLink={() => {
+                      setOpenMenu(null)
+                      if (selection.nodes.length === 1) {
+                        void executeOp(ops.removeNodeLink, { id: selection.nodes[0] })
+                      }
+                    }}
                     onToggleMenu={(m) => setOpenMenu((prev) => (prev === m ? null : m))}
                     onCloseMenu={() => setOpenMenu(null)}
                     onSelectShape={(shape) => {
@@ -2857,7 +3183,19 @@ export function Overlay({
                     onApplyStyle={(props) => {
                       void executeOpForNodes(ops.setNodeStyle, selection.nodes, (id) => ({
                         id,
-                        props
+                        props: props
+                          ? withDerivedStroke(props, {
+                              declared: parseStyleProps(
+                                model.styles
+                                  .filter((st) => st.targetId === id)
+                                  .map((st) => st.styles)
+                                  .join(',')
+                              ),
+                              effective: readEffectiveNodeStyle(located?.nodes.get(id) ?? null),
+                              defaultFill: nodeThemeDefaults?.fill,
+                              defaultStroke: nodeThemeDefaults?.stroke
+                            })
+                          : props
                       }))
                     }}
                     onToggleConnectMode={() => {

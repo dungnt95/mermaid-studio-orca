@@ -13,6 +13,7 @@ import type {
   EdgeHead,
   EdgeLine,
   FlowDirection,
+  LinkTarget,
   NodeStyleProps,
   StyleProps
 } from '../../../core/ops'
@@ -32,6 +33,13 @@ export interface CanvasOps {
   addNode: OpFn<{ after?: string; shape?: string; label?: string }>
   deleteNode: OpFn<{ ids: string[] }>
   duplicateNode: OpFn<{ id: string }>
+  setNodeLink: OpFn<{
+    id: string
+    url: string
+    tooltip?: string | null
+    target?: LinkTarget | null
+  }>
+  removeNodeLink: OpFn<{ id: string }>
   connect: OpFn<{ from: string; to: string; kind?: EdgeKind; label?: string }>
   deleteEdge: OpFn<{ index: number }>
   setEdgeKind: OpFn<{ index: number; kind: EdgeKind }>
@@ -57,6 +65,7 @@ export interface CanvasOps {
   setSubgraphDirection: OpFn<{ id: string; direction: FlowDirection | null }>
   ungroupSubgraph: OpFn<{ id: string }>
   moveStatement?: OpFn<{ id: string; direction: 'up' | 'down' }>
+  resetColors?: OpFn<void>
 }
 
 export interface RunOpOptions {

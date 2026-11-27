@@ -8,6 +8,9 @@ export interface DbVertexSnapshot {
   shape: string
   classes: string[]
   styles: string[]
+  link?: string
+  linkTarget?: string
+  tooltip?: string
 }
 
 export interface DbEdgeSnapshot {
@@ -105,6 +108,10 @@ export interface OpExpectation {
   classChanges?: Record<string, ClassChangeSpec>
   styleChanges?: Record<string, string[]>
   direction?: string
+  linkChanges?: Record<
+    string,
+    { link?: string | null; target?: string | null; tooltip?: string | null }
+  >
   linkStyleMapping?: {
     indexMap?: Record<number, number | null>
     expectedStyles?: Record<number, string[]>
@@ -123,6 +130,7 @@ export type OpDiffKind =
   | 'style_mismatch'
   | 'direction_mismatch'
   | 'link_style_mismatch'
+  | 'link_mismatch'
 
 export interface OpDiff {
   kind: OpDiffKind
@@ -144,6 +152,8 @@ interface RawDbVertex {
   type?: string
   classes?: string[]
   styles?: string[]
+  link?: string
+  linkTarget?: string
 }
 
 interface RawDbEdge {
@@ -177,6 +187,7 @@ interface FlowDbLike {
   getEdges(): RawDbEdgeList
   getSubGraphs(): RawDbSubgraph[]
   getDirection(): string | undefined
+  getTooltip?(id: string): string | undefined
 }
 
 let mermaidInitialized = false
@@ -213,6 +224,24 @@ function normalizeStyleDeclarations(raw: string | readonly string[] | undefined)
     out.push('fill:none')
   }
   return out
+}
+
+/** mermaid runs link URLs through `formatUrl`/`sanitizeUrl`, which may canonicalise them (`https://a.dev` -> `https://a.dev/`). */
+function canonicalUrl(url: string | null | undefined): string | null {
+  if (url === undefined || url === null) return null
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
+}
+
+function linkSig(v: {
+  link?: string | null
+  linkTarget?: string | null
+  tooltip?: string | null
+}): string {
+  return JSON.stringify([canonicalUrl(v.link), v.linkTarget ?? null, v.tooltip ?? null])
 }
 
 function normalizeVertexStyles(raw: string | readonly string[] | undefined): string[] {
@@ -284,7 +313,10 @@ export async function extractDb(text: string): Promise<ExtractedFlowDb> {
       label: dv.text ?? id,
       shape: dv.type ?? 'default',
       classes: sortedClasses,
-      styles: [...(dv.styles ?? [])]
+      styles: [...(dv.styles ?? [])],
+      link: dv.link,
+      linkTarget: dv.linkTarget,
+      tooltip: db.getTooltip?.(id)
     })
   }
 
@@ -624,6 +656,7 @@ export async function verifyOp(
     }
   }
 
+  const linkChanges = expectation.linkChanges ?? {}
   for (const [id, expectedStyles] of Object.entries(styleChanges)) {
     const av = afterDb.vertices.get(id)
     if (!av) {
@@ -639,6 +672,23 @@ export async function verifyOp(
         kind: 'style_mismatch',
         id,
         detail: `styles for "${id}": expected [${expectedNorm.join(',')}], got [${actualNorm.join(',')}]`
+      })
+    }
+  }
+
+  for (const [id, exp] of Object.entries(linkChanges)) {
+    const av = afterDb.vertices.get(id)
+    if (!av) {
+      diffs.push({ kind: 'link_mismatch', id, detail: `node "${id}" missing in after db` })
+      continue
+    }
+    const expected = linkSig({ link: exp.link, linkTarget: exp.target, tooltip: exp.tooltip })
+    const actual = linkSig(av)
+    if (expected !== actual) {
+      diffs.push({
+        kind: 'link_mismatch',
+        id,
+        detail: `link for "${id}": expected ${expected}, got ${actual}`
       })
     }
   }
@@ -683,6 +733,17 @@ export async function verifyOp(
           kind: 'style_mismatch',
           id,
           detail: `unexpected style change on "${id}": [${bStyles.join(',')}] -> [${aStyles.join(',')}]`
+        })
+      }
+    }
+    if (!(id in linkChanges)) {
+      const b = linkSig(bv)
+      const a = linkSig(av)
+      if (b !== a) {
+        diffs.push({
+          kind: 'link_mismatch',
+          id,
+          detail: `unexpected link change on "${id}": ${b} -> ${a}`
         })
       }
     }

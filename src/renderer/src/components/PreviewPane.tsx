@@ -36,6 +36,11 @@ import {
   type LayoutChoice
 } from './LayoutPicker'
 import { classifyWheel, isWheelNativeTarget } from './wheelPan'
+import { diagramEditorFor } from '../canvas/diagramEditors'
+
+// Dot grid: 3 × MANUAL_GRID_SIZE (8) canvas units; coarsened ×2 below this on-screen step.
+const GRID_BASE_SIZE = 24
+const GRID_MIN_SCREEN_STEP = 8
 
 export interface PreviewPaneHandle {
   zoomIn: () => void
@@ -73,6 +78,7 @@ interface PreviewPaneProps {
   ) => void
   onResolvedManualPositions?: (positions: PositionMap) => void
   onCommitNodeDrag?: (nodeId: string, position: { x: number; y: number }) => void
+  onCommitNodesMove?: (nodeIds: readonly string[], delta: { dx: number; dy: number }) => void
   onNodesDeleted?: (nodeIds: readonly string[]) => void
   onRevealInCode?: (ranges: { from: number; to: number }[]) => void
   opEffects?: OverlayProps['opEffects']
@@ -106,6 +112,7 @@ export function PreviewPane({
   onApplyEngineLayout,
   onResolvedManualPositions,
   onCommitNodeDrag,
+  onCommitNodesMove,
   onNodesDeleted,
   onRevealInCode,
   opEffects,
@@ -225,6 +232,31 @@ export function PreviewPane({
     }),
     [resetZoom, fitToView]
   )
+  // Dot grid lives in canvas space: size/offset follow the panzoom transform via CSS vars.
+  const updateGrid = useCallback(() => {
+    const viewport = viewportRef.current
+    const svg = svgHostRef.current?.querySelector('svg')
+    if (!viewport) return
+    const scale = pzRef.current?.getScale() || 1
+    let step = GRID_BASE_SIZE * scale
+    while (step < GRID_MIN_SCREEN_STEP) step *= 2
+    let ox = 0
+    let oy = 0
+    if (svg) {
+      const vr = viewport.getBoundingClientRect()
+      const sr = svg.getBoundingClientRect()
+      const vb = svg.viewBox.baseVal
+      const k = vb && vb.width > 0 ? sr.width / vb.width : scale
+      ox = sr.left - vr.left - (vb ? vb.x * k : 0)
+      oy = sr.top - vr.top - (vb ? vb.y * k : 0)
+    }
+    const wrap = (v: number): number => (((v % step) + step) % step) - step / 2
+    const style = viewport.style
+    style.setProperty('--grid-size', `${step}px`)
+    style.setProperty('--grid-x', `${wrap(ox)}px`)
+    style.setProperty('--grid-y', `${wrap(oy)}px`)
+  }, [])
+
   // Initialize @panzoom/panzoom once
   useEffect(() => {
     const viewport = viewportRef.current
@@ -241,6 +273,7 @@ export function PreviewPane({
     pzRef.current = pz
 
     const onZoom = (e: Event): void => {
+      updateGrid()
       const detail = (e as CustomEvent<{ scale: number; x: number; y: number }>).detail
       if (detail) {
         setScalePercent(Math.round(detail.scale * 100))
@@ -253,6 +286,7 @@ export function PreviewPane({
       }
     }
     const onPan = (e: Event): void => {
+      updateGrid()
       const detail = (e as CustomEvent<{ scale: number; x: number; y: number }>).detail
       if (detail) {
         setPanzoomTransform({ scale: detail.scale, x: detail.x, y: detail.y })
@@ -280,11 +314,14 @@ export function PreviewPane({
     }
 
     stage.addEventListener('panzoomchange', onZoom)
+    window.addEventListener('resize', updateGrid)
+    updateGrid()
     stage.addEventListener('panzoompan', onPan)
     viewport.addEventListener('wheel', onWheel, { passive: false })
     viewport.addEventListener('scroll', onScroll)
 
     return () => {
+      window.removeEventListener('resize', updateGrid)
       stage.removeEventListener('panzoomchange', onZoom)
       stage.removeEventListener('panzoompan', onPan)
       viewport.removeEventListener('wheel', onWheel)
@@ -292,7 +329,12 @@ export function PreviewPane({
       pz.destroy()
       pzRef.current = null
     }
-  }, [])
+  }, [updateGrid])
+
+  // Re-anchor the grid when a new SVG is rendered (no panzoom event fires then).
+  useEffect(() => {
+    updateGrid()
+  }, [renderResult.svgEl, updateGrid])
 
   // Space + drag affordance
   useEffect(() => {
@@ -536,14 +578,15 @@ export function PreviewPane({
     manualPositions,
     renderDelayMs
   ])
-  const readOnlyReason = !isFlowchartKind(diagramKind)
-    ? `Visual editing is only available for flowchart diagrams (current: ${diagramKind})`
-    : renderError && hasValidSvg
-      ? 'Fix syntax errors before editing visually'
-      : renderResult.tabId === tabId
-        ? renderResult.gateReason
-        : null
-
+  const kindEditor = diagramEditorFor(diagramKind)
+  const readOnlyReason =
+    !isFlowchartKind(diagramKind) && !kindEditor
+      ? `Visual editing is not available for ${diagramKind} diagrams yet`
+      : renderError && hasValidSvg
+        ? 'Fix syntax errors before editing visually'
+        : renderResult.tabId === tabId
+          ? renderResult.gateReason
+          : null
   return (
     <section className="preview-pane" data-canvas-theme={canvasSurface}>
       <div className="preview-toolbar">
@@ -662,6 +705,24 @@ export function PreviewPane({
               />
             </>
           )
+          if (hasValidSvg && kindEditor) {
+            const KindOverlay = kindEditor.Overlay
+            return (
+              <KindOverlay
+                text={text}
+                svgRoot={renderResult.tabId === tabId ? renderResult.svgEl : null}
+                containerEl={viewportEl}
+                panzoomTransform={panzoomTransform}
+                editorView={editorView}
+                editMode={editMode}
+                onEditModeChange={onEditModeChange}
+                readOnlyReason={readOnlyReason}
+                spacePanning={spacePressed}
+                onRevealInCode={onRevealInCode}
+                leadingControls={layoutPickerEl}
+              />
+            )
+          }
           if (hasValidSvg) {
             return (
               <Overlay
@@ -686,6 +747,11 @@ export function PreviewPane({
                 layoutMode={isFlowchartKind(diagramKind) ? layoutMode : 'auto'}
                 manualPositions={manualPositions}
                 onCommitNodeDrag={onCommitNodeDrag}
+                onCommitNodesMove={(ids, delta) => {
+                  // Auto layout: switch to Manual seeded with the rendered positions first.
+                  if (layoutMode === 'auto') selectManual()
+                  onCommitNodesMove?.(ids, delta)
+                }}
                 onNodesDeleted={onNodesDeleted}
                 layoutForText={(candidate) =>
                   computeEngineLayout(candidate, activeAutoLayout === 'elk' ? 'elk' : 'dagre', {

@@ -1,4 +1,6 @@
 import type { FlowDirection } from '../../../../core/ops'
+import { tipLabel } from './tipLabel'
+import { ToolbarTooltips } from './Tooltip'
 import { shortcutKeys } from '../../shortcuts'
 import { EditLabelIcon, TrashOutlineIcon } from './ToolbarIcons'
 
@@ -17,11 +19,12 @@ export function ClusterToolbar({
 }: ClusterToolbarProps): React.JSX.Element {
   return (
     <>
+      <ToolbarTooltips />
       <button
         type="button"
         className="canvas-tb-btn"
         aria-label="Rename subgraph"
-        title={`Rename subgraph (${shortcutKeys('rename')})`}
+        data-tip={tipLabel('Rename subgraph', shortcutKeys('rename'))}
         onClick={onRename}
       >
         <EditLabelIcon />
@@ -32,6 +35,7 @@ export function ClusterToolbar({
       <label className="canvas-toolbar-select">
         <span>Dir</span>
         <select
+          data-tip="Subgraph direction"
           aria-label="Subgraph direction"
           value={direction ?? ''}
           onChange={(e) => {
@@ -54,7 +58,7 @@ export function ClusterToolbar({
         type="button"
         className="canvas-tb-btn is-danger"
         aria-label="Ungroup subgraph"
-        title={`Ungroup subgraph (${shortcutKeys('ungroup')})`}
+        data-tip={tipLabel('Ungroup subgraph', shortcutKeys('ungroup'))}
         onClick={onUngroup}
       >
         <TrashOutlineIcon />

@@ -1,0 +1,21 @@
+flowchart TB
+  Cart([Cart]) --> Addr[Shipping address]
+  Addr --> Pay{Payment method}
+  Pay -->|Card| Auth[Authorize card]
+  Pay -->|Wallet| Wal[Wallet redirect]
+  Auth --> Risk{Risk check}
+  Wal --> Risk
+  Risk -->|Pass| Order[Create order]
+  Risk -->|Fail| Fail[Decline & notify]
+  Order --> Done([Confirmation])
+
+  classDef start fill:#ffe3e8,stroke:#c9275d,stroke-width:2px,color:#7a1236
+  classDef step fill:#e8f0ff,stroke:#3b6fe0,stroke-width:2px,color:#17327a
+  classDef gate fill:#fff4d6,stroke:#e0a21b,stroke-width:2px,color:#6b4a00
+  classDef ok fill:#dcf7e6,stroke:#1f9d5b,stroke-width:2px,color:#0d4a2a
+  classDef bad fill:#ffe0e0,stroke:#d33a3a,stroke-width:2px,color:#7a1414
+  class Cart,Done start
+  class Addr,Auth,Wal step
+  class Pay,Risk gate
+  class Order ok
+  class Fail bad

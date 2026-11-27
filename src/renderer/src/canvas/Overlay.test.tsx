@@ -12,6 +12,7 @@ import { duplicateNode } from '../../../core/ops/duplicate'
 import { setEdgeArrow, setEdgeLine, setEdgeMeta } from '../../../core/ops/edge-style'
 import { connect, deleteEdge, setEdgeKind, setEdgeLabel } from '../../../core/ops/edge'
 import { renameLabel, setDirection } from '../../../core/ops/node'
+import { removeNodeLink, setNodeLink } from '../../../core/ops/link'
 import { moveStatement } from '../../../core/ops/move'
 import { deleteNode } from '../../../core/ops/node-delete'
 import { deleteClassDef, setEdgeStyle, setNodeStyle, upsertClassDef } from '../../../core/ops/style'
@@ -130,6 +131,8 @@ function makeStubOps(): CanvasOps {
     })),
     deleteNode,
     duplicateNode,
+    setNodeLink,
+    removeNodeLink,
     setEdgeArrow,
     setEdgeLine,
     setEdgeMeta,
@@ -693,7 +696,7 @@ describe('Overlay.tsx', () => {
       nodeA.click()
     })
     const connectBtn = mountHost!.querySelector(
-      'button[aria-label="Add connection"]'
+      'button[aria-label="Connect to another node"]'
     ) as HTMLButtonElement
     await act(async () => {
       connectBtn.click()
@@ -729,12 +732,14 @@ describe('Overlay.tsx', () => {
 
   it('supports edge arrow, animation, curve, and canvas keyboard shortcuts (Mod+D, Tab, Mod+G, Mod+A, nudge)', async () => {
     const onCommitNodeDrag = vi.fn()
+    const onCommitNodesMove = vi.fn()
     const { ops, view, rerender } = setupOverlay()
     await rerender({
       editMode: true,
       layoutMode: 'manual',
       manualPositions: { A: { x: 100, y: 120 }, B: { x: 300, y: 120 } },
-      onCommitNodeDrag
+      onCommitNodeDrag,
+      onCommitNodesMove
     })
 
     // Select edge 0 and test arrow, animation, curve
@@ -801,7 +806,7 @@ describe('Overlay.tsx', () => {
         new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true })
       )
     })
-    expect(onCommitNodeDrag).toHaveBeenCalledWith('A', { x: 110, y: 120 })
+    expect(onCommitNodesMove).toHaveBeenCalledWith(['A'], { dx: 32, dy: 0 })
 
     // Tab adds connected node
     await act(async () => {

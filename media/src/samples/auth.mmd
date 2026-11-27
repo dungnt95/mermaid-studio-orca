@@ -1,0 +1,17 @@
+sequenceDiagram
+  autonumber
+  actor U as User
+  participant W as Web app
+  participant A as Auth service
+  participant D as Database
+  U->>W: Sign in
+  W->>A: POST /login
+  A->>D: Find user
+  D-->>A: User record
+  alt Valid credentials
+    A-->>W: 200 + JWT
+    W-->>U: Open dashboard
+  else Invalid
+    A-->>W: 401
+    W-->>U: Show error
+  end

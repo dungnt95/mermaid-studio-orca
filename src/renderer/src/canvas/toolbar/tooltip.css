@@ -1,0 +1,23 @@
+/* Floating-toolbar hover label; same look as the Shapes panel `.shp-tip` (inverted foreground/background). */
+.tb-tip {
+  --tb-tip-bg: #000;
+  --tb-tip-fg: #fff;
+  position: fixed;
+  z-index: 2147483000;
+  left: 0;
+  top: 0;
+  max-width: min(320px, calc(100vw - 8px));
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--tb-tip-bg);
+  color: var(--tb-tip-fg);
+  font: 500 11px/16px var(--orca-font-sans, var(--font-ui, 'Inter', sans-serif));
+  white-space: pre;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+
+html.dark .tb-tip {
+  --tb-tip-bg: #fff;
+  --tb-tip-fg: #1e1e1e;
+}

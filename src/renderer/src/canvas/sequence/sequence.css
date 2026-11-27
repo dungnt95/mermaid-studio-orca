@@ -1,0 +1,107 @@
+/* Sequence diagram canvas editor (reuses the flowchart canvas chrome from ../canvas.css). */
+
+.seq-lifeline-hit {
+  position: absolute;
+  width: 14px;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  cursor: crosshair;
+  border-radius: 7px;
+  transition: background 0.08s ease;
+}
+
+.seq-lifeline-hit.is-hovered,
+.seq-lifeline-hit.is-selected {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.seq-lifeline-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  background: var(--bg-surface);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.seq-row-hit {
+  cursor: pointer;
+}
+
+.seq-row-hit.is-movable {
+  cursor: grab;
+}
+
+.seq-row-hit.is-dragging {
+  cursor: grabbing;
+  opacity: 0.6;
+}
+
+.seq-drop-line {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.seq-drop-line.is-dashed {
+  stroke-dasharray: 5 4;
+}
+
+.seq-drop-head {
+  fill: var(--accent);
+}
+
+.seq-drop-target {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 2.5px var(--ok-dot),
+    0 0 0 6px color-mix(in srgb, var(--ok-dot) 22%, transparent);
+}
+
+.seq-menu.tbm-popover {
+  padding: 5px;
+  gap: 0;
+  min-width: 210px;
+  max-height: 320px;
+}
+
+.seq-menu .canvas-menu-item {
+  height: 26px;
+}
+
+.seq-toast {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(460px, calc(100% - 24px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: var(--tb-border, 0.5px solid var(--border-strong));
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  box-shadow: var(--shadow-popover);
+}
+
+.canvas-mode-pill .seq-pill-icon {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+}
+
+.canvas-mode-pill .seq-pill-icon svg {
+  width: 14px;
+  height: 14px;
+}

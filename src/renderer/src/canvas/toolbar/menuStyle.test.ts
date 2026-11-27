@@ -54,3 +54,86 @@ describe('parseStroke / strokeProps', () => {
     )
   })
 })
+
+import { deriveStroke, withDerivedStroke } from './menuStyle'
+
+describe('deriveStroke', () => {
+  it('darkens by 25 lightness points keeping hue', () => {
+    expect(deriveStroke('#f24822')).toBe('#8c2008')
+    expect(deriveStroke('#FFFFFF')).toBe('#bfbfbf')
+  })
+  it('clamps to 10% and lightens very dark colours', () => {
+    expect(deriveStroke('#333333')).toBe('#1a1a1a')
+    expect(deriveStroke('#000000')).toBe('#404040')
+  })
+})
+
+describe('withDerivedStroke', () => {
+  const base = { defaultFill: '#ececff', defaultStroke: '#9370db' }
+  const eff = (fill: string, stroke: string): { fill: string; stroke: string } => ({ fill, stroke })
+  it('derives a stroke when none is set (plain node)', () => {
+    expect(
+      withDerivedStroke(
+        { fill: '#f24822' },
+        { ...base, declared: {}, effective: eff('#ececff', '#9370db') }
+      )
+    ).toEqual({ fill: '#f24822', stroke: '#8c2008' })
+  })
+  it('derives from the opaque colour for transparent fills', () => {
+    expect(
+      withDerivedStroke({ fill: '#f2482233' }, { ...base, declared: {}, effective: null })
+    ).toEqual({ fill: '#f2482233', stroke: '#8c2008' })
+  })
+  it('lightens very dark colours', () => {
+    expect(
+      withDerivedStroke({ fill: '#000000' }, { ...base, declared: {}, effective: null })
+    ).toEqual({
+      fill: '#000000',
+      stroke: '#404040'
+    })
+  })
+  it('keeps an explicit style stroke', () => {
+    const props = { fill: '#66d575' }
+    expect(
+      withDerivedStroke(props, {
+        ...base,
+        declared: { stroke: '#3dadff' },
+        effective: eff('#8c2008', '#3dadff')
+      })
+    ).toBe(props)
+  })
+  it('keeps a classDef stroke (effective differs from theme, nothing declared)', () => {
+    const props = { fill: '#66d575' }
+    expect(
+      withDerivedStroke(props, { ...base, declared: {}, effective: eff('#f8d7da', '#2b4c7e') })
+    ).toBe(props)
+  })
+  it('follows the fill when the stroke was auto-derived', () => {
+    expect(
+      withDerivedStroke(
+        { fill: '#66d575' },
+        { ...base, declared: { stroke: '#8c2008' }, effective: eff('#f24822', '#8c2008') }
+      )
+    ).toEqual({ fill: '#66d575', stroke: deriveStroke('#66d575') })
+  })
+  it('leaves stroke on No fill', () => {
+    const props = { fill: 'none' }
+    expect(withDerivedStroke(props, { ...base, declared: {}, effective: null })).toBe(props)
+  })
+  it('reset removes an auto-derived stroke only', () => {
+    expect(
+      withDerivedStroke(
+        { fill: null },
+        { ...base, declared: { stroke: '#8c2008' }, effective: eff('#f24822', '#8c2008') }
+      )
+    ).toEqual({ fill: null, stroke: null })
+    const props = { fill: null }
+    expect(
+      withDerivedStroke(props, {
+        ...base,
+        declared: { stroke: '#3dadff' },
+        effective: eff('#f24822', '#3dadff')
+      })
+    ).toBe(props)
+  })
+})

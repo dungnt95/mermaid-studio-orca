@@ -1,4 +1,6 @@
 import type { StyleProps } from '../../../../core/ops'
+import { tipLabel } from './tipLabel'
+import { ToolbarTooltips } from './Tooltip'
 import { shortcutKeys } from '../../shortcuts'
 import type { EdgeCurve, EdgeHead, EdgeLine } from '../opRunner'
 import { ColorPopover } from './ColorPopover'
@@ -175,11 +177,12 @@ export function EdgeToolbar({
 
   return (
     <>
+      <ToolbarTooltips />
       <button
         type="button"
         className="canvas-tb-btn"
         aria-label="Edit edge label"
-        title={`Edit label (${shortcutKeys('rename')})`}
+        data-tip={tipLabel('Edit label', shortcutKeys('rename'))}
         disabled={!isSingle}
         onClick={onEditLabel}
       >
@@ -194,7 +197,7 @@ export function EdgeToolbar({
           type="button"
           className={`canvas-tb-btn ${openMenu === 'arrow' ? 'is-open' : ''}`}
           aria-label="Change arrow type"
-          title="Arrow type"
+          data-tip="Arrow type"
           aria-expanded={openMenu === 'arrow'}
           aria-haspopup="menu"
           onClick={() => onToggleMenu('arrow')}
@@ -252,7 +255,7 @@ export function EdgeToolbar({
           type="button"
           className={`canvas-tb-btn ${openMenu === 'line' ? 'is-open' : ''}`}
           aria-label="Change line style"
-          title="Line style"
+          data-tip="Line style"
           aria-expanded={openMenu === 'line'}
           aria-haspopup="menu"
           onClick={() => onToggleMenu('line')}
@@ -300,7 +303,7 @@ export function EdgeToolbar({
           type="button"
           className={`canvas-tb-btn ${openMenu === 'edgeColor' ? 'is-open' : ''}`}
           aria-label="Edge color"
-          title="Edge color"
+          data-tip="Edge color"
           aria-expanded={openMenu === 'edgeColor'}
           aria-haspopup="menu"
           onClick={() => onToggleMenu('edgeColor')}
@@ -330,7 +333,7 @@ export function EdgeToolbar({
           type="button"
           className={`canvas-tb-btn ${openMenu === 'animation' || animState !== 'off' ? 'is-open' : ''}`}
           aria-label="Edge animation"
-          title="Animation"
+          data-tip="Animation"
           aria-expanded={openMenu === 'animation'}
           aria-haspopup="menu"
           onClick={() => onToggleMenu('animation')}
@@ -377,7 +380,7 @@ export function EdgeToolbar({
           type="button"
           className={`canvas-tb-btn ${openMenu === 'curve' ? 'is-open' : ''}`}
           aria-label="Edge curve"
-          title="Curve"
+          data-tip="Curve"
           aria-expanded={openMenu === 'curve'}
           aria-haspopup="menu"
           onClick={() => onToggleMenu('curve')}
@@ -443,7 +446,7 @@ export function EdgeToolbar({
         type="button"
         className="canvas-tb-btn"
         aria-label="Show in code"
-        title={`Show in code (${shortcutKeys('showInCode')})`}
+        data-tip={tipLabel('Show in code', shortcutKeys('showInCode'))}
         onClick={onShowInCode}
       >
         <ShowInCodeIcon />
@@ -456,7 +459,7 @@ export function EdgeToolbar({
         type="button"
         className="canvas-tb-btn is-danger"
         aria-label="Delete selected edge"
-        title={`Delete (${shortcutKeys('delete')})`}
+        data-tip={tipLabel('Delete', shortcutKeys('delete'))}
         onClick={onDelete}
       >
         <TrashOutlineIcon />

@@ -1,0 +1,20 @@
+stateDiagram-v2
+  [*] --> Pending
+  Pending --> Paid: payment ok
+  Pending --> Cancelled: timeout
+  Paid --> Packed: picked
+  Packed --> Shipped: handed to carrier
+  Shipped --> Delivered
+  Shipped --> Returned: refused
+  Delivered --> [*]
+  Cancelled --> [*]
+  Returned --> [*]
+
+  classDef warn fill:#fff4d6,stroke:#e0a21b,stroke-width:2px,color:#6b4a00
+  classDef good fill:#dcf7e6,stroke:#1f9d5b,stroke-width:2px,color:#0d4a2a
+  classDef bad fill:#ffe0e0,stroke:#d33a3a,stroke-width:2px,color:#7a1414
+  classDef info fill:#e8f0ff,stroke:#3b6fe0,stroke-width:2px,color:#17327a
+  class Pending warn
+  class Paid,Packed,Shipped info
+  class Delivered good
+  class Cancelled,Returned bad

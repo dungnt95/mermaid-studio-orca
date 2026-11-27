@@ -1,0 +1,40 @@
+/* State-diagram canvas editor: only what the shared flowchart chrome (canvas.css) does not cover. */
+
+.state-marker-hit {
+  border-radius: 50%;
+}
+
+.state-label-hit {
+  border-radius: 4px;
+}
+
+.state-cluster-outline {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 8px;
+  z-index: 1;
+}
+
+.state-cluster-outline.is-hovered {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.state-cluster-outline.is-selected {
+  box-shadow: 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+
+.state-title-hit.canvas-node-hit {
+  border-radius: 8px 8px 0 0;
+}
+
+.state-inline-editor {
+  background: var(--bg-surface);
+  border-radius: 6px;
+  padding: 2px 6px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.state-inline-editor .canvas-inline-content {
+  min-width: 40px;
+}

@@ -1,0 +1,56 @@
+/* Mindmap canvas editor: only what the shared flowchart chrome (canvas.css) does not provide. */
+
+.mm-shape-popover {
+  width: auto;
+  min-width: 0;
+}
+
+.mm-shape-popover .mm-shape-grid {
+  grid-template-columns: repeat(4, 44px);
+  padding-bottom: 8px;
+}
+
+.mm-shape-popover .shp-tile {
+  width: 44px;
+}
+
+.mm-drag-ghost {
+  position: absolute;
+  z-index: 13;
+  pointer-events: none;
+  max-width: 220px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: var(--tb-border, 0.5px solid var(--border-strong));
+  background: var(--tb-bg);
+  backdrop-filter: saturate(180%) blur(20px);
+  box-shadow: var(--tb-shadow);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translate(10px, 10px);
+}
+
+.mm-inline-editor {
+  position: absolute;
+  z-index: 12;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.mm-inline-editor .canvas-inline-content {
+  min-width: 100%;
+  width: max-content;
+  max-width: 360px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--accent);
+}

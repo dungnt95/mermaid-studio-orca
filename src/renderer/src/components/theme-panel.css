@@ -317,3 +317,30 @@
   color: var(--tp-muted);
   font-size: 10px;
 }
+
+.tp-reset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.tp-reset-btn {
+  padding: 4px 10px;
+  background: transparent;
+  border: 1px solid var(--tp-border);
+  border-radius: var(--tp-radius);
+  color: var(--tp-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tp-reset-btn:hover:not(:disabled) {
+  border-color: var(--tp-accent);
+  color: var(--tp-accent);
+}
+
+.tp-reset-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

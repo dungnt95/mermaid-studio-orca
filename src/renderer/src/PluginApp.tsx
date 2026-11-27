@@ -3,6 +3,7 @@ import type { EditorView } from '@codemirror/view'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { findBlocks, hashContent, type Block } from '../../core/fence'
 import { buildModel, splitStatements } from '../../core/flow'
+import { countCustomColourNodes, resetColors } from '../../core/ops'
 import {
   createEmptySidecar,
   matchBlock,
@@ -40,6 +41,7 @@ import { PreviewPane, type PreviewPaneHandle } from './components/PreviewPane'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { TopBar, type BlockOption, type ExportKind } from './components/TopBar'
 import { replaceDocument } from './components/docEdit'
+import { dispatchPatches, runOp } from './canvas/opRunner'
 import {
   readConfigLayoutFrontmatter,
   readDiagramStyle,
@@ -252,6 +254,11 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     const statements = splitStatements(diagramText)
     return { statements, model: buildModel(statements) }
   }, [diagramText, isFlowchart])
+
+  const customColourCount = useMemo(
+    () => (flowParsed ? countCustomColourNodes({ text: diagramText, ...flowParsed }) : 0),
+    [diagramText, flowParsed]
+  )
 
   const hasDiagram = !isMarkdown || blockIndex >= 0
   const effectiveEditMode = editMode && !readOnly
@@ -498,6 +505,34 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     [persistSidecar, readOnly, setManualPositions]
   )
 
+  /** Moves several nodes by one shared delta as ONE undo step (group drag, subgraph drag, nudge). */
+  const handleCommitNodesMove = useCallback(
+    (nodeIds: readonly string[], delta: { dx: number; dy: number }) => {
+      if (readOnly) return
+      const cur = positionsRef.current
+      const next: PositionMap = { ...cur }
+      for (const id of nodeIds) {
+        const p = cur[id]
+        if (p) next[id] = { x: p.x + delta.dx, y: p.y + delta.dy }
+      }
+      if (positionsEqual(cur, next)) return
+      const dispatched = editorRef.current?.setPositions(next, { addToHistory: true })
+      if (!dispatched) {
+        setManualPositions(next)
+        persistSidecar(
+          updateSidecarPositions(
+            sidecarRef.current,
+            blockIndexRef.current,
+            diagramTextRef.current,
+            next,
+            'manual'
+          )
+        )
+      }
+    },
+    [persistSidecar, readOnly, setManualPositions]
+  )
+
   const handleResolvedManualPositions = useCallback(
     (merged: PositionMap) => {
       if (readOnly || positionsEqual(positionsRef.current, merged)) return
@@ -660,6 +695,17 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     },
     [editorView, readOnly]
   )
+
+  const handleResetColors = useCallback(async () => {
+    if (!editorView || readOnly) return
+    const text = diagramTextRef.current
+    const out = await runOp(text, resetColors, undefined)
+    if (!out.ok) {
+      setNotice(`Cannot reset colours: ${out.error}`)
+      return
+    }
+    dispatchPatches(editorView, out.patches, { expectedDoc: text })
+  }, [editorView, readOnly])
 
   const performUndo = useCallback(() => {
     if (isPlainInputElement(document.activeElement)) {
@@ -920,6 +966,8 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
         onExport={handleExport}
         onExportMenuOpen={prepareAllExports}
         onStyleChange={handleStyleChange}
+        customColourCount={customColourCount}
+        onResetColors={handleResetColors}
       />
 
       <main className="main-area">
@@ -1001,6 +1049,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
                 onApplyEngineLayout={handleApplyEngineLayout}
                 onResolvedManualPositions={handleResolvedManualPositions}
                 onCommitNodeDrag={handleCommitNodeDrag}
+                onCommitNodesMove={handleCommitNodesMove}
                 onNodesDeleted={handleNodesDeleted}
                 onRevealInCode={handleRevealInCode}
                 opEffects={handleOpEffects}

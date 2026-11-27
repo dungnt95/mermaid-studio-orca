@@ -15,6 +15,8 @@ export interface FillMenuProps {
   defaultColor: string | undefined
   /** Current `fill` declaration of the primary node. */
   fill: string | undefined
+  /** True when the node renders with the theme default fill and declares none of its own. */
+  isDefault: boolean
   onApplyStyle: (props: NodeStyleProps) => void
   onClose: () => void
 }
@@ -25,6 +27,7 @@ export interface FillMenuProps {
  */
 export function FillMenu({
   fill,
+  isDefault,
   defaultColor,
   onApplyStyle,
   onClose
@@ -50,7 +53,7 @@ export function FillMenu({
           reset={{
             label: defaultColor ? `Default fill (${defaultColor})` : 'Default fill',
             color: defaultColor,
-            selected: fill === undefined,
+            selected: isDefault,
             onReset: () => onApplyStyle({ fill: null })
           }}
           onPick={(hex) => {

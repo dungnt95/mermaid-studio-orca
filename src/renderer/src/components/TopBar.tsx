@@ -30,6 +30,8 @@ interface TopBarProps {
   /** Fired when the export menu opens so the shell can pre-render export payloads. */
   onExportMenuOpen?: () => void
   onStyleChange: (patch: DiagramStylePatch) => void
+  customColourCount: number
+  onResetColors: () => void
 }
 
 const EXPORT_ITEMS: readonly { kind: ExportKind; label: string; testId: string }[] = [
@@ -57,7 +59,9 @@ export function TopBar({
   onOpenShortcuts,
   onExport,
   onExportMenuOpen,
-  onStyleChange
+  onStyleChange,
+  customColourCount,
+  onResetColors
 }: TopBarProps): React.JSX.Element {
   const [exportOpen, setExportOpen] = useState(false)
   const exportRef = useRef<HTMLDivElement>(null)
@@ -223,6 +227,8 @@ export function TopBar({
               style={diagramStyle}
               readOnly={readOnly}
               onChange={onStyleChange}
+              customColourCount={customColourCount}
+              onResetColors={onResetColors}
               onClose={() => onThemeOpenChange(false)}
             />
           )}
