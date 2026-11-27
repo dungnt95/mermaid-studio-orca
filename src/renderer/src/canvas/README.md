@@ -1,0 +1,58 @@
+# Interactive Canvas Overlay (`src/renderer/src/canvas/`)
+
+Self-contained visual flowchart editor overlay for Mermaid Studio. Renders on top of the native `mermaid@12.3.0` SVG preview inside `PreviewPane` and dispatches all mutations as atomic CodeMirror transactions verified by `verifyOp`.
+
+## Modules
+
+- **`adapter.ts`** — Production SVG DOM adapter:
+  - `locate(svgRoot, db, diagramId?)`: Map-based lookup over `[id]` (excluding `<defs>`) and `path[data-id]` / `.edgeLabel [data-id]`. Returns `nodes`, `edges`, `edgesByIndex`, `edgeLabels`, `edgeLabelsByIndex`, `clusters`, and `unlocated`.
+  - `bbox(el, container)`: Returns `{ x, y, width, height, cx, cy }` in `container` (`.preview-viewport`) coordinates. Because `@panzoom/panzoom` transforms `.preview-stage` inside `.preview-viewport`, `getBoundingClientRect()` already reflects the active panzoom transform.
+  - `projectBoxWithPanzoom(localBox, viewportSize, transform)`: Pure helper for projecting stage-local boxes under `scale(s) translate(x, y)`.
+  - `computeAnchorPanDelta(beforeCenter, afterCenter, scale)`: Computes `(dx, dy)` to pass to `panzoom.pan(pan.x + dx, pan.y + dy)` so an anchored node stays at the same screen center after an op re-render.
+  - `edgeMidpoint(pathEl, container)` & `sampleEdgePathPoints(pathEl, container, steps)`: Geometry helpers using `SVGGeometryElement.getPointAtLength` + `getScreenCTM()`.
+
+- **`opRunner.ts`** — Pure op execution + CodeMirror transaction dispatch:
+  - `buildOpContext(text)`: Splits statements and builds `FlowModel`.
+  - `runOp(text, opFn, args, options?)`: Builds `OpContext`, runs `opFn`, applies patches to an in-memory copy, and validates against `verifyOp(before, after, expectation)`. Returns `{ ok: true, patches, nextText, selection }` or `{ ok: false, error }`.
+  - `dispatchPatches(view, patches)`: Dispatches non-overlapping `Patch[]` as ONE CodeMirror transaction annotated with `Transaction.userEvent.of('canvas.op')`, sharing undo/redo history with typing.
+
+- **`selection.ts`** — Bidirectional CodeMirror ↔ Canvas selection sync:
+  - `selectionToRanges(model, sel, options?)`: Maps selected node IDs and edge indices to `{ from, to, kind }` source ranges.
+  - `rangeToSelection(model, posOrRange, statements?)`: Maps a CodeMirror cursor offset or selection range back to `{ nodes, edges }`.
+  - `canvasHighlightExtension()` & `dispatchCanvasHighlight(view, ranges)`: CodeMirror 6 `StateField` + `Decoration.mark` helper for highlighting canvas-selected source ranges without adding undo entries.
+
+- **`shapes.tsx`** — edge kind icons (`EdgeKindIcon` for all 10 `EdgeKind` values), `parseClassDefColors`, and model-to-op enum mappers.
+
+- **`Overlay.tsx` + `canvas.css`** — React overlay component mounted inside `.preview-viewport`:
+  - Edit-mode toggle (`off` = read-only; `on` = dot-grid + interactive layer), plus `readOnlyReason` gate lock.
+  - Hover outlines, click select, `Shift+Click` multi-select, empty-click / `Esc` deselect, `Backspace`/`Delete` delete.
+  - `Enter` / double-click inline label editor (`renameLabel` / `setEdgeLabel`, `Esc` cancels).
+  - `+` buttons on the single selected node: in Auto ONE `+` on the flow-out side (TD/TB bottom, BT top, LR right, RL left; the innermost subgraph's own `direction` wins); in Manual all 4 sides, the new node placed on that side (snapped to grid). The floating toolbar offsets itself only from a `+` it faces.
+  - Manual + layout engine picker: picking Hierarchical/Adaptive stays in Manual and re-positions every node from that engine's auto layout (`engineLayout.ts`: detached render, node centres, grid-snapped) in ONE transaction (positions effect + any `config.layout` frontmatter rewrite) = one Cmd+Z. Undo restores positions; the engine label keeps the last applied engine.
+  - `ShapeSidebar.tsx` (Figma node 4:22: Rectangle, Rounded, Diamond, Circle, More shapes | Text Block | Add subgraph; single-colour `toolbar-icons/*.svg` painted as CSS masks so they follow the theme): left floating add toolbar (Edit mode only) from `shapeCatalog`; click adds a node (Manual: at viewport center), drag-and-drop onto the canvas adds it at the drop point in Manual layout.
+  - The rendered SVG and its ancestors are `overflow: visible` so Manual drags are never clipped.
+  - 4 side connection handles on single selected node: drag to another node to preview and `connect`.
+  - Floating macOS-style contextual toolbar (node: shape menu (`shapeCatalog.ts`, Figma icons), fill/border/text-color swatch menus, delete; edge: kind picker, label edit, delete).
+  - Viewport anchoring across re-renders via `onPanBy`.
+  - `Alt+↑` / `Alt+↓` hooks into optional `ops.moveStatement` (button remains disabled/hidden until `moveStatement` is added to `src/core/ops`).
+
+## Integration API (Phase B)
+
+### 1. In `EditorPane.tsx`
+
+- Add `canvasHighlightExtension()` to `EditorState.create({ extensions: [...] })`.
+- Expose `getView(): EditorView | null` and `highlightRanges(ranges: readonly { from: number; to: number }[]): void` (calling `dispatchCanvasHighlight`) on `EditorPaneHandle`.
+- In `EditorPane`'s `updateListener`, report cursor offset (`pos`) so `PluginApp` can sync editor cursor → canvas selection via `rangeToSelection(model, pos, statements)` (suppressing feedback loops while dispatching `canvas.op` transactions via `update.transactions.some(tr => tr.isUserEvent('canvas.op'))`).
+
+### 2. In `PreviewPane.tsx`
+
+- After `mermaid.render(renderId, text)`, obtain `db` from `mermaid.mermaidAPI.getDiagramFromText(text)` and run `locate(svgEl, db, svgEl.getAttribute('id') ?? undefined)`.
+- Track current panzoom `{ x, y, scale }` in state (`panzoomTransform`) from `panzoomchange` / `panzoompan` events.
+- Pass `onPanBy={(dx, dy) => { const p = pzRef.current?.getPan(); if (p) pzRef.current?.pan(p.x + dx, p.y + dy, { animate: false }) }}`.
+- Render `<Overlay ... />` as a child of `.preview-viewport` (sibling of `.preview-stage`), passing `viewportRef.current` as `containerEl` and `spacePressed` as `spacePanning`.
+
+### 3. In `PluginApp.tsx`
+
+- Pass `ops` (from `src/core/ops`), `editorView`, `selection`, `onSelectionChange`, and `readOnlyReason` (e.g. non-flowchart diagram or `compareModel(model, db).ok === false`).
+- On canvas `selection` change, compute `selectionToRanges(model, selection, { statements })` and call `editorRef.current?.highlightRanges(ranges)`.
+- On editor cursor change, compute `rangeToSelection(model, pos, statements)` and update canvas selection.

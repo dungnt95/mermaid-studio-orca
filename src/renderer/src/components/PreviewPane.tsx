@@ -1,0 +1,720 @@
+import type { EditorView } from '@codemirror/view'
+import Panzoom from '@panzoom/panzoom'
+import type { PanzoomObject } from '@panzoom/panzoom'
+import mermaid from 'mermaid'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { compareModel, extractDb, type ExtractedFlowDb, type FlowModel } from '../../../core/flow'
+import type { LayoutMode } from '../../../core/layout'
+import * as flowOps from '../../../core/ops'
+import {
+  Overlay,
+  locate,
+  type CanvasSelection,
+  type FlowDbLike,
+  type LocateResult,
+  type OverlayProps,
+  type PanzoomTransform
+} from '../canvas'
+import {
+  STUDIO_FIXED_LAYOUT,
+  clearLayoutPositions,
+  registerStudioFixed,
+  seedPositionsFromSvg,
+  setLayoutPositions,
+  type DiagramDbLike,
+  type PositionMap
+} from '../layout'
+import { computeEngineLayout } from '../canvas/engineLayout'
+import { renderMermaid } from '../mermaidRender'
+import { shortcutKeys } from '../shortcuts'
+import type { PreviewLayoutSetting, PreviewSettings, ViewportState } from '../types'
+import { resolveCanvasSurface, resolveDiagramTheme, type EffectiveAppearance } from './appearance'
+import {
+  LayoutModeToggle,
+  LayoutPicker,
+  type AutoLayoutChoice,
+  type LayoutChoice
+} from './LayoutPicker'
+import { classifyWheel, isWheelNativeTarget } from './wheelPan'
+
+export interface PreviewPaneHandle {
+  zoomIn: () => void
+  zoomOut: () => void
+  resetZoom: () => void
+  fitToView: () => void
+  focusCanvas: () => void
+  getSvgElement: () => SVGSVGElement | null
+}
+interface PreviewPaneProps {
+  tabId: string
+  text: string
+  diagramKind: string
+  flowModel?: FlowModel
+  settings: PreviewSettings
+  appearance: EffectiveAppearance
+  editorView: EditorView | null
+  selection: CanvasSelection
+  onSelectionChange: (next: CanvasSelection) => void
+  editMode: boolean
+  onEditModeChange: (next: boolean) => void
+  layoutMode: LayoutMode
+  effectiveLayout: PreviewLayoutSetting
+  frontmatterLayout?: PreviewLayoutSetting | null
+  manualPositions: PositionMap
+  layoutPickerOpen: boolean
+  onLayoutPickerOpenChange: (open: boolean) => void
+  onSelectLayout: (choice: LayoutChoice, seededPositions?: PositionMap) => void
+  /** Manual mode: an engine was picked; `positions` are its auto-layout node centres. */
+  onApplyEngineLayout?: (
+    choice: AutoLayoutChoice,
+    positions: PositionMap,
+    /** Diagram text the layout was computed for; the host drops results for a different block. */
+    forText: string
+  ) => void
+  onResolvedManualPositions?: (positions: PositionMap) => void
+  onCommitNodeDrag?: (nodeId: string, position: { x: number; y: number }) => void
+  onNodesDeleted?: (nodeIds: readonly string[]) => void
+  onRevealInCode?: (ranges: { from: number; to: number }[]) => void
+  opEffects?: OverlayProps['opEffects']
+  onHasSvgChange?: (hasSvg: boolean) => void
+  previewRef?: React.Ref<PreviewPaneHandle>
+}
+
+function isFlowchartKind(kind: string): boolean {
+  return kind === 'flowchart' || kind === 'flowchart-v2' || kind === 'graph'
+}
+
+export function PreviewPane({
+  tabId,
+  text,
+  diagramKind,
+  flowModel,
+  settings,
+  appearance,
+  editorView,
+  selection,
+  onSelectionChange,
+  editMode,
+  onEditModeChange,
+  layoutMode,
+  effectiveLayout,
+  frontmatterLayout,
+  manualPositions,
+  layoutPickerOpen,
+  onLayoutPickerOpenChange,
+  onSelectLayout,
+  onApplyEngineLayout,
+  onResolvedManualPositions,
+  onCommitNodeDrag,
+  onNodesDeleted,
+  onRevealInCode,
+  opEffects,
+  onHasSvgChange,
+  previewRef
+}: PreviewPaneProps): React.JSX.Element {
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
+  const setViewportRef = useCallback((el: HTMLDivElement | null) => {
+    viewportRef.current = el
+    setViewportEl(el)
+  }, [])
+  const stageRef = useRef<HTMLDivElement>(null)
+  const svgHostRef = useRef<HTMLDivElement>(null)
+  const pzRef = useRef<PanzoomObject | null>(null)
+  const viewportByTabRef = useRef<Map<string, ViewportState>>(new Map())
+  const fittedTabsRef = useRef<Set<string>>(new Set())
+  const activeTabRef = useRef<string>(tabId)
+  const renderSeqRef = useRef<number>(0)
+  const flowModelRef = useRef<FlowModel | undefined>(flowModel)
+  const diagramKindRef = useRef<string>(diagramKind)
+  const dagreSeedsByTabRef = useRef<Map<string, PositionMap>>(new Map())
+  const lastDbRef = useRef<DiagramDbLike | null>(null)
+  const prevRenderKeyRef = useRef<{ tabId: string; text: string }>({ tabId, text })
+  const onResolvedManualRef = useRef(onResolvedManualPositions)
+  const onHasSvgChangeRef = useRef(onHasSvgChange)
+
+  useEffect(() => {
+    flowModelRef.current = flowModel
+    diagramKindRef.current = diagramKind
+    onResolvedManualRef.current = onResolvedManualPositions
+    onHasSvgChangeRef.current = onHasSvgChange
+  }, [flowModel, diagramKind, onResolvedManualPositions, onHasSvgChange])
+  const [scalePercent, setScalePercent] = useState<number>(100)
+  const [panzoomTransform, setPanzoomTransform] = useState<PanzoomTransform>({
+    x: 0,
+    y: 0,
+    scale: 1
+  })
+  const [renderResult, setRenderResult] = useState<{
+    tabId: string
+    hasSvg: boolean
+    error: string | null
+    svgEl: SVGSVGElement | null
+    located: LocateResult | null
+    extractedDb: ExtractedFlowDb | null
+    gateReason: string | null
+  }>({
+    tabId,
+    hasSvg: false,
+    error: null,
+    svgEl: null,
+    located: null,
+    extractedDb: null,
+    gateReason: null
+  })
+  const [isRendering, setIsRendering] = useState<boolean>(false)
+  const [spacePressed, setSpacePressed] = useState<boolean>(false)
+  const effectiveTheme = resolveDiagramTheme(settings.theme, appearance)
+  const canvasSurface = resolveCanvasSurface(effectiveTheme)
+
+  const estimatedNodeCount = flowModel?.nodes.size ?? text.split('\n').length
+  const renderDelayMs = estimatedNodeCount > 250 ? 750 : estimatedNodeCount > 120 ? 450 : 200
+  const activeAutoLayout = frontmatterLayout ?? effectiveLayout
+  const showLargeElkWarning = activeAutoLayout === 'elk' && estimatedNodeCount > 120
+
+  const hasValidSvg = renderResult.tabId === tabId && renderResult.hasSvg
+  const renderError = renderResult.tabId === tabId ? renderResult.error : null
+
+  const resetZoom = useCallback(() => {
+    const pz = pzRef.current
+    if (!pz) return
+    pz.zoom(1, { animate: false })
+    pz.pan(0, 0, { animate: false })
+    setScalePercent(100)
+  }, [])
+
+  const fitToView = useCallback(() => {
+    const pz = pzRef.current
+    const viewport = viewportRef.current
+    const svg = svgHostRef.current?.querySelector('svg')
+    if (!pz || !viewport || !svg) return
+
+    const vw = viewport.clientWidth
+    const vh = viewport.clientHeight
+    if (vw <= 0 || vh <= 0) return
+
+    // Measure SVG natural size at current scale
+    const currentScale = pz.getScale() || 1
+    const rect = svg.getBoundingClientRect()
+    const natW = rect.width / currentScale
+    const natH = rect.height / currentScale
+    if (natW <= 0 || natH <= 0) return
+
+    const pad = 40
+    const targetScale = Math.min(1, Math.max(0.2, Math.min((vw - pad) / natW, (vh - pad) / natH)))
+    pz.zoom(targetScale, { animate: false })
+    pz.pan(0, 0, { animate: false })
+    setScalePercent(Math.round(targetScale * 100))
+  }, [])
+
+  const handlePanBy = useCallback((dx: number, dy: number) => {
+    const pz = pzRef.current
+    if (!pz) return
+    const cur = pz.getPan()
+    pz.pan(cur.x + dx, cur.y + dy, { animate: false })
+  }, [])
+  useImperativeHandle(
+    previewRef,
+    () => ({
+      zoomIn: () => pzRef.current?.zoomIn(),
+      zoomOut: () => pzRef.current?.zoomOut(),
+      resetZoom,
+      fitToView,
+      focusCanvas: () => viewportRef.current?.focus(),
+      getSvgElement: () => svgHostRef.current?.querySelector('svg') ?? null
+    }),
+    [resetZoom, fitToView]
+  )
+  // Initialize @panzoom/panzoom once
+  useEffect(() => {
+    const viewport = viewportRef.current
+    const stage = stageRef.current
+    if (!viewport || !stage) return
+
+    const pz = Panzoom(stage, {
+      maxScale: 8,
+      minScale: 0.15,
+      step: 0.18,
+      canvas: true,
+      animate: false
+    })
+    pzRef.current = pz
+
+    const onZoom = (e: Event): void => {
+      const detail = (e as CustomEvent<{ scale: number; x: number; y: number }>).detail
+      if (detail) {
+        setScalePercent(Math.round(detail.scale * 100))
+        setPanzoomTransform({ scale: detail.scale, x: detail.x, y: detail.y })
+        viewportByTabRef.current.set(activeTabRef.current, {
+          scale: detail.scale,
+          x: detail.x,
+          y: detail.y
+        })
+      }
+    }
+    const onPan = (e: Event): void => {
+      const detail = (e as CustomEvent<{ scale: number; x: number; y: number }>).detail
+      if (detail) {
+        setPanzoomTransform({ scale: detail.scale, x: detail.x, y: detail.y })
+        viewportByTabRef.current.set(activeTabRef.current, {
+          scale: detail.scale,
+          x: detail.x,
+          y: detail.y
+        })
+      }
+    }
+    const onWheel = (e: WheelEvent): void => {
+      if (isWheelNativeTarget(e.target)) return
+      e.preventDefault()
+      const action = classifyWheel(e, pz.getScale(), viewport.clientWidth, viewport.clientHeight)
+      if (action.kind === 'zoom') {
+        pz.zoomWithWheel(e)
+        return
+      }
+      const cur = pz.getPan()
+      pz.pan(cur.x + action.dx, cur.y + action.dy, { relative: false, animate: false })
+    }
+    const onScroll = (): void => {
+      if (viewport.scrollLeft !== 0) viewport.scrollLeft = 0
+      if (viewport.scrollTop !== 0) viewport.scrollTop = 0
+    }
+
+    stage.addEventListener('panzoomchange', onZoom)
+    stage.addEventListener('panzoompan', onPan)
+    viewport.addEventListener('wheel', onWheel, { passive: false })
+    viewport.addEventListener('scroll', onScroll)
+
+    return () => {
+      stage.removeEventListener('panzoomchange', onZoom)
+      stage.removeEventListener('panzoompan', onPan)
+      viewport.removeEventListener('wheel', onWheel)
+      viewport.removeEventListener('scroll', onScroll)
+      pz.destroy()
+      pzRef.current = null
+    }
+  }, [])
+
+  // Space + drag affordance
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.code !== 'Space') return
+      const target = e.target as HTMLElement | null
+      const inEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest('.cm-editor')))
+      if (!inEditable) {
+        e.preventDefault()
+        setSpacePressed(true)
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (e.code === 'Space') setSpacePressed(false)
+    }
+    const onBlur = (): void => setSpacePressed(false)
+
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
+
+  // Preserve/restore viewport when switching tabs (panzoom DOM only)
+  useEffect(() => {
+    const prevTab = activeTabRef.current
+    const pz = pzRef.current
+    if (prevTab !== tabId && pz) {
+      const pan = pz.getPan()
+      viewportByTabRef.current.set(prevTab, {
+        scale: pz.getScale(),
+        x: pan.x,
+        y: pan.y
+      })
+      activeTabRef.current = tabId
+
+      if (svgHostRef.current) {
+        svgHostRef.current.innerHTML = ''
+      }
+
+      const saved = viewportByTabRef.current.get(tabId)
+      if (saved) {
+        pz.zoom(saved.scale, { animate: false })
+        pz.pan(saved.x, saved.y, { animate: false })
+        setPanzoomTransform({ scale: saved.scale, x: saved.x, y: saved.y })
+        setScalePercent(Math.round(saved.scale * 100))
+      } else {
+        pz.zoom(1, { animate: false })
+        pz.pan(0, 0, { animate: false })
+        setPanzoomTransform({ scale: 1, x: 0, y: 0 })
+        setScalePercent(100)
+      }
+    } else {
+      activeTabRef.current = tabId
+    }
+  }, [tabId])
+
+  // Debounced Mermaid render with a longer quiet period for large diagrams.
+  useEffect(() => {
+    const seq = ++renderSeqRef.current
+    const trimmed = text.trim()
+
+    const prevKey = prevRenderKeyRef.current
+    const onlyLayoutChanged = prevKey.tabId === tabId && prevKey.text === text && Boolean(trimmed)
+    prevRenderKeyRef.current = { tabId, text }
+    const delayMs = !trimmed || onlyLayoutChanged ? 0 : renderDelayMs
+
+    const timer = window.setTimeout(async () => {
+      if (seq !== renderSeqRef.current) return
+      if (!trimmed) {
+        if (svgHostRef.current) svgHostRef.current.innerHTML = ''
+        lastDbRef.current = null
+        onHasSvgChangeRef.current?.(false)
+        setRenderResult({
+          tabId,
+          hasSvg: false,
+          error: null,
+          svgEl: null,
+          located: null,
+          extractedDb: null,
+          gateReason: null
+        })
+        setIsRendering(false)
+        return
+      }
+      setIsRendering(true)
+      const isFlow = isFlowchartKind(diagramKindRef.current)
+      const useStudioFixed = isFlow && layoutMode === 'manual'
+      const renderId = `ms-svg-${seq}-${Date.now()}`
+
+      try {
+        if (useStudioFixed) {
+          registerStudioFixed(mermaid)
+          setLayoutPositions(renderId, {
+            positions: manualPositions,
+            seedPositions: dagreSeedsByTabRef.current.get(tabId)
+          })
+        }
+
+        const { svg, bindFunctions } = await renderMermaid(renderId, text, {
+          look: settings.look,
+          theme: effectiveTheme,
+          flowchart: {},
+          layout: useStudioFixed ? STUDIO_FIXED_LAYOUT : activeAutoLayout
+        })
+
+        if (seq !== renderSeqRef.current) return
+        const host = svgHostRef.current
+        let svgEl: SVGSVGElement | null = null
+        if (host) {
+          host.innerHTML = svg
+          if (bindFunctions && !isFlow) {
+            bindFunctions(host)
+          }
+          svgEl = host.querySelector('svg')
+          if (svgEl) {
+            const vb = svgEl.getAttribute('viewBox')
+            if (vb) {
+              const parts = vb
+                .trim()
+                .split(/[\s,]+/)
+                .map(Number)
+              if (
+                parts.length === 4 &&
+                parts.every((n) => Number.isFinite(n)) &&
+                parts[2] > 0 &&
+                parts[3] > 0
+              ) {
+                svgEl.style.width = `${parts[2]}px`
+                svgEl.style.height = `${parts[3]}px`
+                svgEl.style.maxWidth = 'none'
+              }
+            }
+          }
+        }
+
+        if (svgEl && !fittedTabsRef.current.has(tabId)) {
+          fittedTabsRef.current.add(tabId)
+          fitToView()
+        }
+
+        let located: LocateResult | null = null
+        let extractedDb: ExtractedFlowDb | null = null
+        let gateReason: string | null = null
+
+        if (svgEl && isFlow) {
+          try {
+            const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
+            if (seq !== renderSeqRef.current) return
+            const db = diag.db as unknown as FlowDbLike & DiagramDbLike
+            lastDbRef.current = db
+            located = locate(svgEl, db, svgEl.getAttribute('id') ?? undefined)
+            extractedDb = await extractDb(text)
+            if (seq !== renderSeqRef.current) return
+
+            const renderedPositions = seedPositionsFromSvg(svgEl, db)
+            if (!useStudioFixed) {
+              dagreSeedsByTabRef.current.set(tabId, renderedPositions)
+            } else {
+              // Persist resolved positions for newly added nodes that lacked a manual coordinate
+              const missingEntries = Object.entries(renderedPositions).filter(
+                ([id]) => manualPositions[id] === undefined
+              )
+              if (missingEntries.length > 0) {
+                const merged: PositionMap = { ...manualPositions }
+                for (const [id, pos] of missingEntries) {
+                  merged[id] = pos
+                }
+                onResolvedManualRef.current?.(merged)
+              }
+            }
+
+            const modelSnapshot = flowModelRef.current
+            if (modelSnapshot) {
+              const cmp = compareModel(modelSnapshot, extractedDb)
+              if (!cmp.ok) {
+                gateReason = `Model mismatch (${cmp.diffs[0]?.kind ?? 'diff'})`
+              }
+            }
+          } catch (gateErr) {
+            gateReason = gateErr instanceof Error ? gateErr.message : String(gateErr)
+          }
+        } else {
+          lastDbRef.current = null
+        }
+
+        onHasSvgChangeRef.current?.(Boolean(svgEl))
+        setRenderResult({
+          tabId,
+          hasSvg: true,
+          error: null,
+          svgEl,
+          located,
+          extractedDb,
+          gateReason
+        })
+      } catch (err) {
+        if (seq !== renderSeqRef.current) return
+        const msg = err instanceof Error ? err.message : String(err)
+        setRenderResult((prev) => ({
+          tabId,
+          hasSvg: prev.tabId === tabId ? prev.hasSvg : false,
+          error: msg,
+          svgEl: prev.tabId === tabId ? prev.svgEl : null,
+          located: prev.tabId === tabId ? prev.located : null,
+          extractedDb: prev.tabId === tabId ? prev.extractedDb : null,
+          gateReason: prev.tabId === tabId ? prev.gateReason : null
+        }))
+      } finally {
+        if (useStudioFixed) {
+          clearLayoutPositions(renderId)
+        }
+        if (seq === renderSeqRef.current) {
+          setIsRendering(false)
+        }
+      }
+    }, delayMs)
+
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [
+    tabId,
+    text,
+    settings,
+    activeAutoLayout,
+    appearance,
+    effectiveTheme,
+    fitToView,
+    layoutMode,
+    manualPositions,
+    renderDelayMs
+  ])
+  const readOnlyReason = !isFlowchartKind(diagramKind)
+    ? `Visual editing is only available for flowchart diagrams (current: ${diagramKind})`
+    : renderError && hasValidSvg
+      ? 'Fix syntax errors before editing visually'
+      : renderResult.tabId === tabId
+        ? renderResult.gateReason
+        : null
+
+  return (
+    <section className="preview-pane" data-canvas-theme={canvasSurface}>
+      <div className="preview-toolbar">
+        <div className="preview-status">
+          {renderError && hasValidSvg ? (
+            <span className="preview-stale-pill" title={renderError}>
+              Syntax error — showing last valid SVG
+            </span>
+          ) : isRendering ? (
+            <span className="preview-status-text">Rendering…</span>
+          ) : (
+            <span className="preview-status-text">
+              {settings.look === 'handDrawn'
+                ? 'Hand-drawn'
+                : settings.look === 'neo'
+                  ? 'Neo'
+                  : 'Classic'}{' '}
+              ·{' '}
+              {isFlowchartKind(diagramKind) && layoutMode === 'manual'
+                ? 'Manual'
+                : activeAutoLayout === 'elk'
+                  ? 'Adaptive'
+                  : 'Hierarchical'}
+            </span>
+          )}
+          {showLargeElkWarning && (
+            <span className="preview-large-warning">
+              Large diagram (&gt;120 nodes) · ELK may be slow
+            </span>
+          )}
+        </div>
+        <div className="preview-controls">
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => pzRef.current?.zoomOut()}
+            title={`Zoom Out (${shortcutKeys('zoomOut')})`}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={resetZoom}
+            title={`Reset Zoom 100% (${shortcutKeys('zoomReset')})`}
+          >
+            {scalePercent}%
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => pzRef.current?.zoomIn()}
+            title={`Zoom In (${shortcutKeys('zoomIn')})`}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={fitToView}
+            title={`Fit Diagram (${shortcutKeys('zoomFit')})`}
+          >
+            Fit
+          </button>
+        </div>
+      </div>
+
+      <div
+        className={`preview-viewport ${spacePressed ? 'is-space-pan' : ''}`}
+        ref={setViewportRef}
+        tabIndex={-1}
+      >
+        <div className="preview-stage" ref={stageRef}>
+          <div className="preview-svg-host" ref={svgHostRef} />
+        </div>
+
+        {(() => {
+          const isFlow = isFlowchartKind(diagramKind)
+          const selectManual = (): void => {
+            const svgEl = svgHostRef.current?.querySelector('svg')
+            const seeded =
+              svgEl && lastDbRef.current
+                ? seedPositionsFromSvg(svgEl, lastDbRef.current)
+                : dagreSeedsByTabRef.current.get(tabId)
+            onSelectLayout('manual', seeded)
+          }
+          const layoutPickerEl = (
+            <>
+              {isFlow && (
+                <LayoutModeToggle
+                  layoutMode={layoutMode}
+                  onChange={(mode) => {
+                    if (mode === 'manual') selectManual()
+                    else onSelectLayout(activeAutoLayout === 'elk' ? 'elk' : 'dagre')
+                  }}
+                />
+              )}
+              <LayoutPicker
+                diagramKind={diagramKind}
+                layout={effectiveLayout}
+                layoutMode={layoutMode}
+                frontmatterLayout={frontmatterLayout}
+                open={layoutPickerOpen}
+                onOpenChange={onLayoutPickerOpenChange}
+                onSelect={(choice) => {
+                  if (isFlow && layoutMode === 'manual' && onApplyEngineLayout) {
+                    void computeEngineLayout(text, choice, {
+                      look: settings.look,
+                      theme: effectiveTheme
+                    }).then(
+                      (positions) => onApplyEngineLayout(choice, positions, text),
+                      (err) => console.error('Auto layout failed', err)
+                    )
+                  } else onSelectLayout(choice)
+                }}
+              />
+            </>
+          )
+          if (hasValidSvg) {
+            return (
+              <Overlay
+                text={text}
+                model={flowModel}
+                svgRoot={renderResult.tabId === tabId ? renderResult.svgEl : null}
+                containerEl={viewportEl}
+                located={renderResult.tabId === tabId ? renderResult.located : null}
+                panzoomTransform={panzoomTransform}
+                onPanBy={handlePanBy}
+                ops={flowOps}
+                editorView={editorView}
+                beforeDb={
+                  renderResult.tabId === tabId ? (renderResult.extractedDb ?? undefined) : undefined
+                }
+                selection={selection}
+                onSelectionChange={onSelectionChange}
+                editMode={editMode}
+                onEditModeChange={onEditModeChange}
+                readOnlyReason={readOnlyReason}
+                spacePanning={spacePressed}
+                layoutMode={isFlowchartKind(diagramKind) ? layoutMode : 'auto'}
+                manualPositions={manualPositions}
+                onCommitNodeDrag={onCommitNodeDrag}
+                onNodesDeleted={onNodesDeleted}
+                layoutForText={(candidate) =>
+                  computeEngineLayout(candidate, activeAutoLayout === 'elk' ? 'elk' : 'dagre', {
+                    look: settings.look,
+                    theme: effectiveTheme
+                  })
+                }
+                onRevealInCode={onRevealInCode}
+                opEffects={opEffects}
+                leadingControls={layoutPickerEl}
+              />
+            )
+          }
+          return <div className="layout-picker-standalone">{layoutPickerEl}</div>
+        })()}
+        {hasValidSvg && isFlowchartKind(diagramKind) && layoutMode === 'manual' && (
+          <div className="manual-info-chip" data-testid="manual-layout-chip">
+            Manual layout · saved in frontmatter · GitHub/Obsidian show Auto
+          </div>
+        )}
+        {!hasValidSvg && !text.trim() && (
+          <div className="preview-placeholder">Write Mermaid code to preview…</div>
+        )}
+        {!hasValidSvg && renderError && (
+          <div className="preview-placeholder is-error">
+            Unable to render diagram. Fix syntax errors to preview.
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}

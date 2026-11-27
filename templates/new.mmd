@@ -1,0 +1,6 @@
+flowchart LR
+  Start([Start]) --> Check{Valid input?}
+  Check -->|Yes| Process[Process request]
+  Check -->|No| Reject[Return error]
+  Process --> Done([Done])
+  Reject --> Done

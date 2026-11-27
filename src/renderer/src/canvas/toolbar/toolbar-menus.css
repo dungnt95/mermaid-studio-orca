@@ -1,0 +1,312 @@
+/* Node toolbar menus: shape grid (Figma 1:101) and Fill / Border / Text colour popovers (Figma 7:1681). */
+.tbm-popover {
+  --tbm-fg: var(--orca-popover-foreground, var(--text-primary));
+  --tbm-muted: var(--orca-muted-foreground, var(--text-secondary));
+  --tbm-hover: var(--orca-muted, var(--bg-hover));
+  --tbm-selected: color-mix(in srgb, var(--orca-primary, var(--accent)) 22%, transparent);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 30;
+  box-sizing: border-box;
+  width: max-content;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-radius: calc(var(--orca-radius, 8px) + 4px);
+  border: 1px solid var(--orca-border, var(--border-subtle));
+  background: var(--orca-popover, var(--bg-surface));
+  color: var(--tbm-fg);
+  font-family: var(--orca-font-sans, var(--font-ui));
+  box-shadow:
+    0 12px 28px rgba(0, 0, 0, 0.14),
+    0 2px 6px rgba(0, 0, 0, 0.08);
+  animation: canvas-popover-in 140ms ease-out;
+}
+
+.tbm-popover::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tbm-popover {
+    animation: none;
+  }
+}
+
+.tbm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tbm-title {
+  font-size: 13px;
+  line-height: 14px;
+  font-weight: 400;
+  color: var(--tbm-muted);
+  white-space: nowrap;
+}
+
+.tbm-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 32px);
+  gap: 4px;
+}
+
+.tbm-cell {
+  position: relative;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--tbm-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tbm-cell:hover {
+  background: var(--tbm-hover);
+}
+
+.tbm-cell.is-selected {
+  background: var(--tbm-selected);
+}
+
+.tbm-cell:focus-visible {
+  outline: 2px solid var(--orca-ring, var(--orca-primary, var(--accent)));
+  outline-offset: -1px;
+}
+
+.tbm-shape-icon {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+}
+
+.tbm-shape-icon svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+/* ---- Fill / Border / Text colour popovers (Figma 7:1681) ---------------------------------- */
+
+.tbm-popover.tbc-popover {
+  --tbc-bg: var(--orca-popover, var(--bg-surface, #fff));
+  --tbc-fg: var(--orca-popover-foreground, var(--text-primary, #1e1e1e));
+  --tbc-divider: var(--orca-border, var(--border-subtle, #e5e5e5));
+  --tbc-hover: color-mix(in srgb, var(--tbc-fg) 8%, transparent);
+  --tbc-active: var(--tb-active, var(--bg-selected, rgba(0, 122, 255, 0.13)));
+  --tbc-ring: var(--accent, var(--orca-primary, #007aff));
+  --tbc-swatch-edge: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  --tbc-shadow:
+    0 2px 5px rgba(0, 0, 0, 0.15), 0 10px 16px rgba(0, 0, 0, 0.12), 0 0 0.5px rgba(0, 0, 0, 0.12);
+  gap: 8px;
+  padding: 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: 13px;
+  background: var(--tbc-bg);
+  color: var(--tbc-fg);
+  box-shadow:
+    var(--tbc-shadow),
+    0 0 0 1px var(--tbc-divider);
+}
+
+html.dark .tbm-popover.tbc-popover {
+  --tbc-bg: #1e1e1e;
+  --tbc-fg: #fff;
+  --tbc-divider: #383838;
+  --tbc-hover: rgba(255, 255, 255, 0.1);
+  --tbc-swatch-edge: 0 0 0 0 transparent;
+  box-shadow: var(--tbc-shadow);
+}
+
+.tbc-tabs {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  min-width: 232px;
+  font-family: var(--orca-font-sans, var(--font-ui, 'Inter', sans-serif));
+}
+
+.tbc-tabs.is-fill {
+  gap: 8px;
+  padding-left: 4px;
+}
+
+.tbc-tabs.is-stroke {
+  gap: 4px;
+}
+
+.tbc-tab {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 24px;
+  margin: 0;
+  padding: 0 8px 0 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tbc-fg);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 16px;
+  letter-spacing: 0.055px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tbc-tabs.is-stroke .tbc-tab {
+  padding-left: 4px;
+}
+
+.tbc-tab:hover {
+  background: var(--tbc-hover);
+}
+
+.tbc-tab.is-selected {
+  background: var(--tbc-active);
+  box-shadow: 0 0 0 1px var(--tbc-ring);
+}
+
+.tbc-tab:focus-visible {
+  outline: 2px solid var(--tbc-ring);
+  outline-offset: 1px;
+}
+
+.tbc-tab-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+/* The design icons are white SVGs; paint them with the current text colour through a mask. */
+.tbc-ico {
+  display: block;
+  background: currentColor;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: auto;
+  mask-size: auto;
+}
+
+.tbc-tabs.is-fill .tbc-ico {
+  width: 24px;
+  height: 24px;
+}
+
+.tbc-tabs.is-stroke .tbc-ico {
+  width: 16px;
+  height: 16px;
+}
+
+.tbc-ico-fill-solid {
+  -webkit-mask-image: url('./menu-icons/fill-solid.svg');
+  mask-image: url('./menu-icons/fill-solid.svg');
+}
+
+.tbc-ico-fill-transparent {
+  -webkit-mask-image: url('./menu-icons/fill-transparent.svg');
+  mask-image: url('./menu-icons/fill-transparent.svg');
+}
+
+.tbc-ico-fill-none {
+  -webkit-mask-image: url('./menu-icons/fill-none.svg');
+  mask-image: url('./menu-icons/fill-none.svg');
+}
+
+.tbc-ico-stroke-solid {
+  -webkit-mask-image: url('./menu-icons/stroke-solid.svg');
+  mask-image: url('./menu-icons/stroke-solid.svg');
+}
+
+.tbc-ico-stroke-dashed {
+  -webkit-mask-image: url('./menu-icons/stroke-dashed.svg');
+  mask-image: url('./menu-icons/stroke-dashed.svg');
+}
+
+.tbc-ico-stroke-none {
+  -webkit-mask-image: url('./menu-icons/stroke-none.svg');
+  mask-image: url('./menu-icons/stroke-none.svg');
+}
+
+/* Full-bleed 1px divider between tab row and palette (popover padding is 8px). */
+.tbc-divider {
+  height: 1px;
+  margin: 0 -8px;
+  background: var(--tbc-divider);
+}
+
+.tbc-grid {
+  display: grid;
+  grid-template-columns: repeat(11, 32px);
+  grid-template-rows: repeat(2, 32px);
+}
+
+.tbc-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tbc-cell.is-selected {
+  border-color: var(--tbc-ring);
+}
+
+.tbc-cell:focus-visible,
+.tbc-custom:focus-within {
+  outline: 2px solid var(--tbc-ring);
+  outline-offset: 1px;
+}
+
+.tbc-swatch {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  box-shadow: var(--tbc-swatch-edge);
+  pointer-events: none;
+}
+
+.tbc-swatch-custom {
+  background: conic-gradient(#f24822, #ffc943, #66d575, #3dadff, #874fff, #f849c1, #f24822);
+}
+
+.tbc-color-input {
+  position: absolute;
+  inset: -2px; /* cover the whole 32px cell, border included */
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  cursor: pointer;
+}

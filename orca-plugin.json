@@ -1,0 +1,62 @@
+{
+  "manifestVersion": 2,
+  "id": "mermaid-studio",
+  "name": "Mermaid Studio",
+  "version": "0.1.0",
+  "description": "WYSIWYG visual editor for Mermaid diagrams: edit flowcharts directly on the canvas — add, connect, restyle and drag nodes — with code and canvas kept in sync. Mermaid 12, Markdown fences, themes and SVG/PNG export. Unofficial; not affiliated with the Mermaid project.",
+  "author": {
+    "name": "dungnt95",
+    "url": "https://github.com/dungnt95"
+  },
+  "repository": "https://github.com/dungnt95/mermaid-studio-orca",
+  "homepage": "https://github.com/dungnt95/mermaid-studio-orca",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "icon": "icon.png",
+  "screenshots": [
+    {
+      "path": "media/screenshot-1.png",
+      "alt": "Mermaid Studio showing a flowchart: code pane on the left, interactive canvas on the right.",
+      "caption": "Code and canvas side by side."
+    }
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "mermaid",
+        "title": "Mermaid Studio",
+        "extensions": [
+          ".mmd",
+          ".mermaid"
+        ],
+        "entry": "editor/mmd.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      },
+      {
+        "id": "mermaid-markdown",
+        "title": "Mermaid Studio",
+        "extensions": [
+          ".md"
+        ],
+        "entry": "editor/md.html",
+        "priority": "option",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "mermaid",
+        "title": "New Mermaid",
+        "extension": ".mmd",
+        "template": "templates/new.mmd"
+      }
+    ]
+  }
+}

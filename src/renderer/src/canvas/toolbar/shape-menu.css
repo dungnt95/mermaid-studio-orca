@@ -1,0 +1,234 @@
+/* Shapes panel (Figma 7:83): 240px wide, header + search + collapsible sections of 48px tiles. */
+.tbm-popover.shp-popover {
+  --shp-bg: var(--orca-popover, #fff);
+  --shp-fg: rgba(0, 0, 0, 0.9);
+  --shp-fg-strong: #000;
+  --shp-placeholder: rgba(0, 0, 0, 0.3);
+  --shp-field: #f5f5f5;
+  --shp-divider: #e6e6e6;
+  --shp-hover: rgba(0, 0, 0, 0.06);
+  --shp-tile-hover: #f5f5f5;
+  --shp-icon-fill: #fff;
+  --shp-icon-stroke: rgba(0, 0, 0, 0.81);
+  --shp-ring: var(--app-ring, var(--orca-ring, #007aff));
+  --shp-shadow: 0 1px 3px rgba(0, 0, 0, 0.15), 0 0 0.5px rgba(0, 0, 0, 0.3);
+  box-sizing: border-box;
+  width: 240px;
+  min-width: 240px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 13px;
+  background: var(--shp-bg);
+  color: var(--shp-fg);
+  box-shadow: var(--shp-shadow);
+  font-family: var(--orca-font-sans, var(--font-ui, 'Inter', sans-serif));
+}
+
+html.dark .tbm-popover.shp-popover {
+  --shp-bg: #1e1e1e;
+  --shp-fg: #fff;
+  --shp-fg-strong: #fff;
+  --shp-placeholder: rgba(255, 255, 255, 0.4);
+  --shp-field: #2c2c2c;
+  --shp-divider: #383838;
+  --shp-hover: rgba(255, 255, 255, 0.1);
+  --shp-tile-hover: var(--orca-muted, #2c2c2c);
+  --shp-icon-fill: #f2f2f2;
+  --shp-icon-stroke: #121212;
+  --shp-shadow: 0 0 0 1px #383838, 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.shp-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100vh - 16px);
+  width: 100%;
+}
+
+.shp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 24px;
+  margin-top: 12px;
+  padding: 0 8px 0 16px;
+}
+
+.shp-title {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  line-height: 22px;
+  font-weight: 550;
+  letter-spacing: -0.032px;
+  color: var(--shp-fg);
+}
+
+.shp-close,
+.shp-section-head {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.shp-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+}
+
+.shp-close:hover {
+  background: var(--shp-hover);
+}
+
+.shp-ui {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+}
+
+.shp-ui svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.shp-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 24px;
+  margin: 8px 8px 4px 12px;
+  border-radius: 5px;
+  background: var(--shp-field);
+  color: var(--shp-fg);
+}
+
+.shp-search-icon {
+  flex: none;
+}
+
+.shp-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--shp-fg);
+  font: 450 11px/normal var(--orca-font-sans, var(--font-ui, 'Inter', sans-serif));
+  letter-spacing: 0.055px;
+}
+
+.shp-search-input::placeholder {
+  color: var(--shp-placeholder);
+}
+
+.shp-search:focus-within {
+  box-shadow: inset 0 0 0 1px var(--shp-ring);
+}
+
+.shp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 8px;
+  padding-bottom: 12px;
+  border-top: 1px solid var(--shp-divider);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.shp-body::-webkit-scrollbar {
+  display: none;
+}
+
+.shp-empty {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--shp-placeholder);
+}
+
+.shp-section-head {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 40px;
+  padding: 0 8px 0 16px;
+  text-align: left;
+}
+
+.shp-section-title {
+  flex: 1;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 550;
+  letter-spacing: 0.055px;
+  color: var(--shp-fg-strong);
+}
+
+.shp-chevron {
+  transition: rotate 120ms ease-out;
+}
+
+.shp-chevron.is-collapsed {
+  rotate: 180deg;
+}
+
+.shp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 48px);
+  gap: 6px;
+  padding: 0 15px 6px;
+}
+
+.shp-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.shp-tile:hover {
+  background: var(--shp-tile-hover);
+}
+
+.shp-tile.is-selected {
+  background: var(--tb-active, var(--bg-selected, rgba(0, 122, 255, 0.13)));
+  outline: 1px solid var(--accent, var(--shp-ring));
+  outline-offset: -1px;
+}
+
+.shp-tile:focus-visible {
+  outline: 2px solid var(--shp-ring);
+  outline-offset: 1px;
+}
+
+.shp-tile-icon {
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.shp-tile-icon svg {
+  display: block;
+}

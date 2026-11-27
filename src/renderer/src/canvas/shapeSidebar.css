@@ -1,0 +1,137 @@
+/* Floating vertical add-toolbar on the left of the canvas (Edit mode only). */
+.shape-toolbar {
+  position: absolute;
+  top: 52px;
+  left: 10px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--orca-border, var(--border-strong));
+  background: color-mix(in srgb, var(--orca-card, var(--tb-bg, var(--bg-surface))) 92%, transparent);
+  color: var(--orca-foreground, var(--text-primary));
+  --tb-sep: var(--orca-border, var(--border-subtle));
+  --tb-hover: var(--orca-accent, var(--bg-hover));
+  --tb-press: color-mix(in srgb, var(--orca-foreground, #000) 14%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+  font-family: var(--orca-font-sans, var(--font-ui));
+  pointer-events: auto;
+  user-select: none;
+}
+
+.shape-toolbar-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.shape-toolbar-btn:hover:not(:disabled),
+.shape-toolbar-btn.is-open {
+  background: var(--tb-hover);
+}
+
+.shape-toolbar-btn:active:not(:disabled) {
+  background: var(--tb-press);
+}
+
+.shape-toolbar-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.shape-toolbar-btn[draggable='true'] {
+  cursor: grab;
+}
+
+.shape-toolbar-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--orca-ring, var(--accent));
+}
+
+.shape-toolbar-btn img {
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+}
+
+/* Figma node 4:22 icons are single-colour SVGs: paint them as masks so they follow the theme. */
+.shape-toolbar-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  background-color: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: auto;
+  pointer-events: none;
+}
+.shape-toolbar-icon[data-icon='add-rect'] { mask-image: url('./toolbar-icons/add-rect.svg'); }
+.shape-toolbar-icon[data-icon='add-rounded'] { mask-image: url('./toolbar-icons/add-rounded.svg'); }
+.shape-toolbar-icon[data-icon='add-diamond'] { mask-image: url('./toolbar-icons/add-diamond.svg'); }
+.shape-toolbar-icon[data-icon='add-circle'] { mask-image: url('./toolbar-icons/add-circle.svg'); }
+.shape-toolbar-icon[data-icon='more-shapes'] { mask-image: url('./toolbar-icons/more-shapes.svg'); }
+.shape-toolbar-icon[data-icon='add-text'] { mask-image: url('./toolbar-icons/add-text.svg'); }
+.shape-toolbar-icon[data-icon='add-subgraph'] { mask-image: url('./toolbar-icons/add-subgraph.svg'); }
+
+.shape-toolbar-sep {
+  width: 20px;
+  height: 1px;
+  margin: 2px 0;
+  background: var(--tb-sep);
+}
+
+/* Tooltip to the right of a button */
+.shape-toolbar-btn[data-tip]:hover::after,
+.shape-toolbar-btn[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 40;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--orca-popover, var(--bg-surface));
+  color: var(--orca-popover-foreground, var(--text-primary));
+  border: 1px solid var(--orca-border, var(--border-strong));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* "More shapes" flyout: reuse the toolbar ShapeMenu, anchored to the right of the toolbar */
+.shape-toolbar-flyout-wrap {
+  display: contents; /* the toolbar itself anchors the flyout */
+}
+
+.shape-toolbar-flyout {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 0;
+  z-index: 30;
+}
+
+.shape-toolbar-flyout .tbm-popover {
+  position: static;
+  left: auto !important;
+  top: auto !important;
+  bottom: auto !important;
+  max-height: calc(100vh - 16px);
+}

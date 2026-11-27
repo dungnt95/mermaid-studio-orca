@@ -1,0 +1,2989 @@
+import type { EditorView } from '@codemirror/view'
+import type { StateEffect } from '@codemirror/state'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { buildModel, splitStatements, type FlowModel, type SubgraphModel } from '../../../core/flow'
+import type { LayoutMode } from '../../../core/layout'
+import {
+  EDGE_CURVES,
+  getEdgeAppearance,
+  type FlowDirection,
+  type StyleProps
+} from '../../../core/ops'
+import type { Patch } from '../../../core/patch'
+import type { PositionMap } from '../layout'
+import {
+  bbox,
+  computeAnchorPanDelta,
+  edgeMidpoint,
+  projectBoxWithPanzoom,
+  sampleEdgePathPoints,
+  unprojectBoxFromPanzoom,
+  type Box,
+  type LocateResult,
+  type PanzoomTransform
+} from './adapter'
+import './canvas.css'
+import { setPositionsEffect } from '../components/positionsField'
+import { clonePositions, intersectBoxBoundary, MANUAL_GRID_SIZE, snapToGrid } from './manualLayout'
+import {
+  dispatchPatches,
+  runOp,
+  type CanvasOps,
+  type EdgeCurve,
+  type OpFn,
+  type RunOpOptions
+} from './opRunner'
+import {
+  editableHtmlToLabel,
+  hasUnsupportedHtmlTags,
+  isMarkdownStringLabel,
+  labelToEditableHtml
+} from './richLabel'
+import {
+  EMPTY_SELECTION,
+  normalizeSelection,
+  selectionToRanges,
+  selectionsEqual,
+  type CanvasSelection
+} from './selection'
+import { SHAPE_CATALOG, type ShapeCatalogEntry } from './shapeCatalog'
+import { DIRECTIONS, normalizeNodeShape } from './shapeMeta'
+import { SHAPE_DRAG_MIME, ShapeSidebar } from './ShapeSidebar'
+import { ClusterToolbar } from './toolbar/ClusterToolbar'
+import { EdgeToolbar, type EdgeAppearanceInfo, type EdgeMenuKind } from './toolbar/EdgeToolbar'
+import { readNodeThemeDefaults } from './toolbar/themeDefaults'
+import { NodeToolbar, type NodeMenuKind } from './toolbar/NodeToolbar'
+
+export interface OverlayProps {
+  /** Current Mermaid diagram source text. */
+  text: string
+  /** Pre-parsed FlowModel for `text` (computed internally if omitted). */
+  model?: FlowModel
+  /** Rendered Mermaid SVG root element. */
+  svgRoot: SVGSVGElement | null
+  /** Fixed preview container element (`.preview-viewport`). */
+  containerEl: HTMLElement | null
+  /** Located SVG element map for the current render. */
+  located: LocateResult | null
+  /** Current panzoom transform `{ x, y, scale }`. */
+  panzoomTransform: PanzoomTransform
+  /** Callback to shift panzoom pan `(dx, dy)` for viewport anchoring after op re-render. */
+  onPanBy?: (dx: number, dy: number) => void
+  /** Pure ops implementation (`src/core/ops`). */
+  ops: CanvasOps
+  /** CodeMirror EditorView for atomic `canvas.op` transaction dispatch. */
+  editorView?: EditorView | null
+  /** Fallback patch handler when `editorView` is absent (e.g. headless/tests). */
+  onApplyPatches?: (patches: readonly Patch[], nextText: string) => void
+  /** Optional cached db snapshot of `text` to avoid parsing `before` twice in `runOp`. */
+  beforeDb?: RunOpOptions['beforeDb']
+  /** Optional verifier override forwarded to `runOp` (useful in tests). */
+  verify?: RunOpOptions['verify']
+  /** Controlled selection state. */
+  selection?: CanvasSelection
+  /** Selection change handler. */
+  onSelectionChange?: (next: CanvasSelection) => void
+  /** Controlled edit-mode state. */
+  editMode?: boolean
+  /** Edit-mode toggle handler. */
+  onEditModeChange?: (next: boolean) => void
+  /** If set, locks canvas to read-only (e.g. non-flowchart or gate mismatch). */
+  readOnlyReason?: string | null
+  /** True while Space+drag panning is active; disables overlay pointer capture. */
+  spacePanning?: boolean
+  /** Whether to show the built-in Edit Mode & Direction bar in top-left. */
+  showModeToggle?: boolean
+  /** Optional callback when an op fails validation or verification. */
+  onOpError?: (message: string) => void
+  /** Layout mode ('auto' | 'manual'). When 'manual', dragging a node moves it live without re-rendering per frame. */
+  layoutMode?: LayoutMode
+  /** Current root-SVG-space node centers for Manual mode. */
+  manualPositions?: PositionMap
+  /** Called when a node drag finishes in Manual mode with its final SVG-space center. */
+  onCommitNodeDrag?: (nodeId: string, position: { x: number; y: number }) => void
+  /**
+   * Manual mode: lays out every node of a candidate diagram text with the current auto engine.
+   * A direction change uses it so the new direction re-arranges the nodes (one undo step).
+   */
+  layoutForText?: (text: string) => Promise<PositionMap>
+  /** Called after `deleteNode` succeeds so sidecar removes deleted node IDs. */
+  onNodesDeleted?: (nodeIds: readonly string[]) => void
+  /** Called when user triggers "Show in code" from toolbar or Mod+Enter. */
+  onRevealInCode?: (ranges: { from: number; to: number }[]) => void
+  /** Leading controls rendered first inside the top-left mode bar (e.g. LayoutPicker). */
+  leadingControls?: React.ReactNode
+  /** Optional CodeMirror effects bundled into the same transaction as each op's patches. */
+  opEffects?: (info: {
+    opName: string
+    deletedNodeIds: string[]
+    renamedNodeIds: Record<string, string>
+  }) => readonly StateEffect<unknown>[]
+}
+
+type HandleSide = 'top' | 'right' | 'bottom' | 'left'
+type SubmenuKind = NodeMenuKind | EdgeMenuKind
+interface EdgeGeom {
+  points: Array<{ x: number; y: number }>
+  fallbackBox: Box
+  labelBox: Box | null
+  midpoint: { x: number; y: number }
+}
+
+type BaseLineHeight = { kind: 'px'; valueSvg: number } | { kind: 'raw'; value: string }
+
+interface InlineGeometry {
+  left: number
+  top: number
+  width: number
+  height: number
+  maxWidth: number
+  fontSizePx: number
+  lineHeight: string
+  padding: string
+  borderRadius: number
+}
+
+interface InlineEditState {
+  kind: 'node' | 'edge' | 'cluster'
+  nodeId?: string
+  edgeIndex?: number
+  fillBg: string
+  fontFamily: string
+  baseFontSizeSvg: number
+  fontWeight: string
+  baseLineHeight: BaseLineHeight
+  color: string
+  initialHtml: string
+  initialSerialized: string
+  isMarkdown: boolean
+  overflowing: boolean
+  initialAnchorFallbackLocalBox: Box
+  initialAnchorLabelLocalBox: Box | null
+}
+
+function safePanzoomScale(scale: number): number {
+  return scale > 0 && Number.isFinite(scale) ? scale : 1
+}
+
+function getContainerDimensions(containerEl: HTMLElement | null): {
+  width: number
+  height: number
+} {
+  if (!containerEl) return { width: 800, height: 600 }
+  const cRect = containerEl.getBoundingClientRect()
+  return {
+    width: cRect.width > 0 ? cRect.width : containerEl.clientWidth || 800,
+    height: cRect.height > 0 ? cRect.height : containerEl.clientHeight || 600
+  }
+}
+
+function computeInlineGeometry(opts: {
+  kind: InlineEditState['kind']
+  fallbackBox: Box
+  labelBox: Box | null
+  scale: number
+  baseFontSizeSvg: number
+  baseLineHeight: BaseLineHeight
+  overflowing: boolean
+}): InlineGeometry {
+  const { kind, fallbackBox, labelBox, scale, baseFontSizeSvg, baseLineHeight, overflowing } = opts
+  const isNode = kind === 'node'
+  const hasLabelBox = labelBox !== null && labelBox.width > 2 && labelBox.height > 2
+
+  const width = isNode
+    ? Math.max(
+        hasLabelBox ? labelBox.width : 0,
+        Math.max(48 * scale, fallbackBox.width - 14 * scale)
+      )
+    : Math.max(hasLabelBox ? labelBox.width : 64 * scale, 64 * scale)
+  const height = isNode
+    ? Math.max(hasLabelBox ? labelBox.height : 0, Math.max(22 * scale, fallbackBox.height * 0.65))
+    : Math.max(hasLabelBox ? labelBox.height : 22 * scale, 22 * scale)
+
+  const cx = isNode ? fallbackBox.cx : hasLabelBox ? labelBox.cx : fallbackBox.cx
+  const cy = isNode ? fallbackBox.cy : hasLabelBox ? labelBox.cy : fallbackBox.cy
+
+  return {
+    left: cx - width / 2,
+    top: cy - height / 2,
+    width,
+    height,
+    maxWidth: Math.max(width * 2, fallbackBox.width * 2),
+    fontSizePx: baseFontSizeSvg * scale,
+    lineHeight:
+      baseLineHeight.kind === 'px' ? `${baseLineHeight.valueSvg * scale}px` : baseLineHeight.value,
+    padding: overflowing ? `${2 * scale}px ${6 * scale}px` : '0px',
+    borderRadius: overflowing ? 6 * scale : 0
+  }
+}
+
+function resolveLiveInlineBoxes(
+  kind: InlineEditState['kind'],
+  nodeId: string | undefined,
+  edgeIndex: number | undefined,
+  located: LocateResult | null,
+  containerEl: HTMLElement | null,
+  scale: number
+):
+  | { found: true; fallbackBox: Box; labelBox: Box | null; rootOrLabelEl: Element | null }
+  | { found: false } {
+  if (!located || !containerEl) return { found: false }
+
+  if (kind === 'node' && nodeId) {
+    const nodeEl = located.nodes.get(nodeId) ?? null
+    if (!nodeEl) return { found: false }
+    const fallbackBox = bbox(nodeEl, containerEl)
+    const labelEl = nodeEl.querySelector('.label, foreignObject, text') ?? null
+    const rawLabelBox = labelEl ? bbox(labelEl, containerEl) : null
+    const labelBox =
+      rawLabelBox && rawLabelBox.width > 2 && rawLabelBox.height > 2 ? rawLabelBox : null
+    return { found: true, fallbackBox, labelBox, rootOrLabelEl: nodeEl }
+  }
+
+  if (kind === 'edge' && edgeIndex !== undefined) {
+    const edgeLabelEl = located.edgeLabelsByIndex.get(edgeIndex) ?? null
+    const edgePathEl = located.edgesByIndex.get(edgeIndex) ?? null
+    if (!edgeLabelEl && !edgePathEl) return { found: false }
+    const rawLabelBox = edgeLabelEl ? bbox(edgeLabelEl, containerEl) : null
+    const labelBox =
+      rawLabelBox && rawLabelBox.width > 2 && rawLabelBox.height > 2 ? rawLabelBox : null
+    const fallbackBox: Box =
+      labelBox ??
+      (() => {
+        const mid = edgePathEl ? edgeMidpoint(edgePathEl, containerEl) : { x: 0, y: 0 }
+        return {
+          x: mid.x - 40 * scale,
+          y: mid.y - 12 * scale,
+          width: 80 * scale,
+          height: 24 * scale,
+          cx: mid.x,
+          cy: mid.y
+        }
+      })()
+    return { found: true, fallbackBox, labelBox, rootOrLabelEl: edgeLabelEl }
+  }
+
+  if (kind === 'cluster' && nodeId) {
+    const clusterEl = located.clusters.get(nodeId) ?? null
+    if (!clusterEl) return { found: false }
+    const cBox = bbox(clusterEl, containerEl)
+    const fallbackBox: Box = {
+      x: cBox.x,
+      y: cBox.y + 4 * scale,
+      width: cBox.width,
+      height: 28 * scale,
+      cx: cBox.cx,
+      cy: cBox.y + 18 * scale
+    }
+    const clusterLabelEl = clusterEl.querySelector('.cluster-label, .label') ?? null
+    const rawLabelBox = clusterLabelEl ? bbox(clusterLabelEl, containerEl) : null
+    const labelBox =
+      rawLabelBox && rawLabelBox.width > 2 && rawLabelBox.height > 2 ? rawLabelBox : null
+    return { found: true, fallbackBox, labelBox, rootOrLabelEl: clusterLabelEl }
+  }
+
+  return { found: false }
+}
+
+interface DragConnectState {
+  fromId: string
+  startX: number
+  startY: number
+  currentX: number
+  currentY: number
+  targetId: string | null
+}
+
+interface AnchorSnapshot {
+  nodeId: string
+  beforeCenter: { cx: number; cy: number }
+  prevLocated: LocateResult | null
+}
+
+function clamp(val: number, min: number, max: number): number {
+  if (max < min) return min
+  return Math.max(min, Math.min(max, val))
+}
+
+function unionBoxes(boxes: readonly Box[]): Box | null {
+  if (boxes.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const b of boxes) {
+    minX = Math.min(minX, b.x)
+    minY = Math.min(minY, b.y)
+    maxX = Math.max(maxX, b.x + b.width)
+    maxY = Math.max(maxY, b.y + b.height)
+  }
+  const width = Math.max(0, maxX - minX)
+  const height = Math.max(0, maxY - minY)
+  return {
+    x: minX,
+    y: minY,
+    width,
+    height,
+    cx: minX + width / 2,
+    cy: minY + height / 2
+  }
+}
+
+function pointsToSvgPath(points: readonly { x: number; y: number }[], fallback: Box): string {
+  if (points.length >= 2) {
+    let d = `M ${points[0].x} ${points[0].y}`
+    for (let i = 1; i < points.length; i++) {
+      d += ` L ${points[i].x} ${points[i].y}`
+    }
+    return d
+  }
+  const x1 = fallback.x
+  const x2 = fallback.x + Math.max(fallback.width, 16)
+  return `M ${x1} ${fallback.cy} L ${x2} ${fallback.cy}`
+}
+
+function handleCoords(box: Box, side: HandleSide): { x: number; y: number } {
+  switch (side) {
+    case 'top':
+      return { x: box.cx, y: box.y }
+    case 'right':
+      return { x: box.x + box.width, y: box.cy }
+    case 'bottom':
+      return { x: box.cx, y: box.y + box.height }
+    case 'left':
+      return { x: box.x, y: box.cy }
+  }
+}
+
+const ADD_SIDES: readonly HandleSide[] = ['top', 'right', 'bottom', 'left']
+const ADD_BTN_OFFSET = 22
+/** Gap between a node and a new neighbour created by a side '+' (SVG units). */
+const NEW_NODE_GAP = 48
+/** Minimum clear space between a new node and existing ones (SVG units). */
+const COLLISION_MARGIN = 16
+/** Half size of a freshly created default node (SVG units), used before it is rendered. */
+const NEW_NODE_HALF = { hw: 42, hh: 22 }
+
+/** '+' button position: ADD_BTN_OFFSET outside the connection handle on `side`. */
+function addBtnCoords(box: Box, side: HandleSide): { x: number; y: number } {
+  const pt = handleCoords(box, side)
+  switch (side) {
+    case 'top':
+      return { x: pt.x, y: pt.y - ADD_BTN_OFFSET }
+    case 'right':
+      return { x: pt.x + ADD_BTN_OFFSET, y: pt.y }
+    case 'bottom':
+      return { x: pt.x, y: pt.y + ADD_BTN_OFFSET }
+    case 'left':
+      return { x: pt.x - ADD_BTN_OFFSET, y: pt.y }
+  }
+}
+
+/** Side that follows the diagram flow; its '+' keeps the "Add node after" label. */
+function flowSide(direction: string | undefined): HandleSide {
+  switch (direction) {
+    case 'LR':
+      return 'right'
+    case 'RL':
+      return 'left'
+    case 'BT':
+      return 'top'
+    default:
+      return 'bottom'
+  }
+}
+
+/** Direction that governs `nodeId`: its innermost subgraph's own `direction`, else the diagram's. */
+function effectiveNodeDirection(model: FlowModel, nodeId: string): string | undefined {
+  let best: SubgraphModel | undefined
+  for (const sg of model.subgraphs) {
+    if (sg.direction && sg.memberIds.includes(nodeId)) {
+      if (!best || sg.startStmtIndex > best.startStmtIndex) best = sg
+    }
+  }
+  return best?.direction ?? model.direction
+}
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  const htmlEl = target as HTMLElement
+  return (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    Boolean(htmlEl.isContentEditable) ||
+    Boolean(target.closest('.cm-editor'))
+  )
+}
+
+function parseStyleProps(styles: string | undefined): StyleProps {
+  const result: StyleProps = {}
+  for (const declaration of (styles ?? '').split(/[,;]+/)) {
+    const colon = declaration.indexOf(':')
+    if (colon < 1) continue
+    const key = declaration.slice(0, colon).trim() as keyof StyleProps
+    const value = declaration.slice(colon + 1).trim()
+    if (
+      value &&
+      (key === 'fill' ||
+        key === 'stroke' ||
+        key === 'color' ||
+        key === 'stroke-width' ||
+        key === 'stroke-dasharray')
+    ) {
+      result[key] = value
+    }
+  }
+  return result
+}
+
+export function Overlay({
+  text,
+  model: modelProp,
+  svgRoot,
+  containerEl,
+  located,
+  panzoomTransform,
+  onPanBy,
+  ops,
+  editorView,
+  onApplyPatches,
+  beforeDb,
+  verify,
+  selection: selectionProp,
+  onSelectionChange,
+  editMode: editModeProp,
+  onEditModeChange,
+  readOnlyReason = null,
+  spacePanning = false,
+  showModeToggle = true,
+  onOpError,
+  layoutMode = 'auto',
+  manualPositions,
+  onCommitNodeDrag,
+  onNodesDeleted,
+  layoutForText,
+  onRevealInCode,
+  leadingControls,
+  opEffects
+}: OverlayProps): React.JSX.Element {
+  const [internalEditMode, setInternalEditMode] = useState(false)
+  const [internalSelection, setInternalSelection] = useState<CanvasSelection>(EMPTY_SELECTION)
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
+  const [hoveredEdgeIdx, setHoveredEdgeIdx] = useState<number | null>(null)
+  const [openMenu, setOpenMenu] = useState<SubmenuKind>(null)
+  const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null)
+  const [dragConnect, setDragConnect] = useState<DragConnectState | null>(null)
+  const [connectFromId, setConnectFromId] = useState<string | null>(null)
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
+  const [resizeTick, setResizeTick] = useState(0)
+  const [prevBeforeDb, setPrevBeforeDb] = useState(beforeDb)
+  const [dbText, setDbText] = useState(text)
+  if (beforeDb !== prevBeforeDb) {
+    setPrevBeforeDb(beforeDb)
+    setDbText(text)
+  }
+  const freshBeforeDb = beforeDb && dbText === text ? beforeDb : undefined
+
+  const inlineEditorRef = useRef<HTMLDivElement>(null)
+  const inlineContentRef = useRef<HTMLDivElement>(null)
+  const inlineAnchorRef = useRef<{
+    key: string
+    fallbackLocalBox: Box
+    labelLocalBox: Box | null
+  } | null>(null)
+  const inlineGeomRef = useRef<InlineGeometry | null>(null)
+  const inlineCancelledRef = useRef(false)
+  const pendingAutoEditRef = useRef(false)
+  const anchorRef = useRef<AnchorSnapshot | null>(null)
+  const busyOpRef = useRef(false)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  const suppressNextClickRef = useRef(false)
+  const dragMoveRef = useRef<{
+    nodeId: string
+    startClientX: number
+    startClientY: number
+    startSvgPos: { x: number; y: number }
+    targetSvgPos: { x: number; y: number }
+    moved: boolean
+    nodeEl: Element
+    origNodeTransform: string
+    invMatrix: { a: number; b: number; c: number; d: number }
+    svgNodeSizes: Map<string, { hw: number; hh: number }>
+    svgNodeCenters: Map<string, { x: number; y: number }>
+    incidentEdges: Array<{
+      fromId: string
+      toId: string
+      pathEl: Element
+      origPathD: string
+      origPathTransform: string
+      labelEl: Element | null
+      origLabelTransform: string
+    }>
+  } | null>(null)
+  const editMode = readOnlyReason ? false : (editModeProp ?? internalEditMode)
+  const rawSelection = selectionProp ?? internalSelection
+  const selection = useMemo(() => normalizeSelection(rawSelection), [rawSelection])
+
+  const model = useMemo(() => {
+    if (modelProp) return modelProp
+    return buildModel(splitStatements(text))
+  }, [modelProp, text])
+
+  const setEditMode = useCallback(
+    (next: boolean) => {
+      if (readOnlyReason && next) return
+      if (editModeProp === undefined) {
+        setInternalEditMode(next)
+      }
+      onEditModeChange?.(next)
+      if (!next) {
+        setOpenMenu(null)
+        setInlineEdit(null)
+        setDragConnect(null)
+        setConnectFromId(null)
+      }
+    },
+    [editModeProp, onEditModeChange, readOnlyReason]
+  )
+
+  const updateSelection = useCallback(
+    (next: CanvasSelection) => {
+      const normalized = normalizeSelection(next)
+      if (selectionProp === undefined) {
+        setInternalSelection(normalized)
+      }
+      if (!selectionsEqual(selection, normalized)) {
+        onSelectionChange?.(normalized)
+      }
+      setOpenMenu(null)
+      setConnectFromId(null)
+    },
+    [onSelectionChange, selection, selectionProp]
+  )
+
+  // Observe container resize and stage CSS transform transitions so overlay boxes stay aligned
+  useEffect(() => {
+    if (!containerEl) return
+    const onTransitionEnd = (e: TransitionEvent): void => {
+      if (e.propertyName === 'transform') {
+        setResizeTick((t) => t + 1)
+      }
+    }
+    containerEl.addEventListener('transitionend', onTransitionEnd)
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        setResizeTick((t) => t + 1)
+      })
+      ro.observe(containerEl)
+    }
+    return () => {
+      containerEl.removeEventListener('transitionend', onTransitionEnd)
+      ro?.disconnect()
+    }
+  }, [containerEl])
+
+  // Compute node and edge geometries in container coordinates
+  const { nodeBoxes, edgeGeoms, clusterBoxes, containerSize } = useMemo(() => {
+    // Include resizeTick and panzoomTransform as reactive measurement triggers
+    void resizeTick
+    void panzoomTransform
+    void svgRoot
+
+    const nextNodes = new Map<string, Box>()
+    const nextEdges = new Map<number, EdgeGeom>()
+    const nextClusters = new Map<string, Box>()
+
+    if (!editMode || !located || !containerEl) {
+      return {
+        nodeBoxes: nextNodes,
+        edgeGeoms: nextEdges,
+        clusterBoxes: nextClusters,
+        containerSize: { width: 800, height: 600 }
+      }
+    }
+
+    const cRect = containerEl.getBoundingClientRect()
+    const cWidth = cRect.width > 0 ? cRect.width : containerEl.clientWidth || 800
+    const cHeight = cRect.height > 0 ? cRect.height : containerEl.clientHeight || 600
+
+    for (const [nodeId, el] of located.nodes.entries()) {
+      nextNodes.set(nodeId, bbox(el, containerEl))
+    }
+
+    for (const [edgeIndex, pathEl] of located.edgesByIndex.entries()) {
+      const fallbackBox = bbox(pathEl, containerEl)
+      const points = sampleEdgePathPoints(pathEl, containerEl, 16)
+      const labelEl = located.edgeLabelsByIndex.get(edgeIndex)
+      const rawLabelBox = labelEl ? bbox(labelEl, containerEl) : null
+      const labelBox =
+        rawLabelBox && (rawLabelBox.width > 0 || rawLabelBox.height > 0) ? rawLabelBox : null
+      const midpoint = labelBox
+        ? { x: labelBox.cx, y: labelBox.cy }
+        : edgeMidpoint(pathEl, containerEl)
+
+      nextEdges.set(edgeIndex, { points, fallbackBox, labelBox, midpoint })
+    }
+
+    for (const [clusterId, el] of located.clusters.entries()) {
+      nextClusters.set(clusterId, bbox(el, containerEl))
+    }
+
+    return {
+      nodeBoxes: nextNodes,
+      edgeGeoms: nextEdges,
+      clusterBoxes: nextClusters,
+      containerSize: { width: cWidth, height: cHeight }
+    }
+  }, [containerEl, editMode, located, panzoomTransform, resizeTick, svgRoot])
+
+  // Viewport anchoring after op re-render lands
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current
+    if (!anchor || !located || !containerEl) return
+    if (located === anchor.prevLocated) return
+
+    anchorRef.current = null
+    const scale =
+      panzoomTransform.scale > 0 && Number.isFinite(panzoomTransform.scale)
+        ? panzoomTransform.scale
+        : 1
+    let dx = 0
+    let dy = 0
+
+    const el = located.nodes.get(anchor.nodeId)
+    if (el) {
+      const afterBox = bbox(el, containerEl)
+      const delta = computeAnchorPanDelta(anchor.beforeCenter, afterBox, scale)
+      dx = delta.dx
+      dy = delta.dy
+    }
+
+    // Keep the resulting selected node(s) inside the viewport after anchoring
+    const selBoxes = selection.nodes
+      .map((id) => located.nodes.get(id))
+      .filter((n): n is Element => Boolean(n))
+      .map((n) => bbox(n, containerEl))
+    const selUnion = unionBoxes(selBoxes)
+    if (selUnion) {
+      const cRect = containerEl.getBoundingClientRect()
+      const vw = cRect.width > 0 ? cRect.width : containerEl.clientWidth || 800
+      const vh = cRect.height > 0 ? cRect.height : containerEl.clientHeight || 600
+      const margin = 24
+      const topMargin = 56
+
+      const projLeft = selUnion.x + dx * scale
+      const projRight = selUnion.x + selUnion.width + dx * scale
+      const projTop = selUnion.y + dy * scale
+      const projBottom = selUnion.y + selUnion.height + dy * scale
+
+      if (projRight > vw - margin) {
+        const shiftX = vw - margin - projRight
+        const clampedShift =
+          selUnion.width <= vw - margin * 2 ? shiftX : Math.max(margin - projLeft, shiftX)
+        dx += clampedShift / scale
+      } else if (projLeft < margin) {
+        dx += (margin - projLeft) / scale
+      }
+
+      if (projBottom > vh - margin) {
+        const shiftY = vh - margin - projBottom
+        const clampedShift =
+          selUnion.height <= vh - topMargin - margin
+            ? shiftY
+            : Math.max(topMargin - projTop, shiftY)
+        dy += clampedShift / scale
+      } else if (projTop < topMargin) {
+        dy += (topMargin - projTop) / scale
+      }
+    }
+
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+      onPanBy?.(dx, dy)
+    }
+  }, [containerEl, located, onPanBy, panzoomTransform.scale, selection.nodes])
+
+  // Execute an op through the db gate and dispatch as one CodeMirror transaction
+  const executeOp = useCallback(
+    async <TArgs,>(
+      opFn: OpFn<TArgs>,
+      args: TArgs,
+      options?: {
+        anchorNodeId?: string
+        nextSelectionFallback?: CanvasSelection
+        opName?: string
+        deletedNodeIds?: string[]
+        renamedNodeIds?: Record<string, string>
+        /** Extra CodeMirror effects bundled into the op's transaction (one undo step). */
+        extraEffects?: (
+          selection: { nodes?: string[]; edges?: number[] } | undefined
+        ) => readonly StateEffect<unknown>[]
+      }
+    ): Promise<boolean> => {
+      if (readOnlyReason || busyOpRef.current) {
+        if (busyOpRef.current) {
+          const msg = 'Canvas operation in progress, try again'
+          setOpError(msg)
+          onOpError?.(msg)
+        }
+        return false
+      }
+      busyOpRef.current = true
+      setOpError(null)
+
+      if (options?.anchorNodeId && located && containerEl) {
+        const anchorEl = located.nodes.get(options.anchorNodeId)
+        if (anchorEl) {
+          const box = bbox(anchorEl, containerEl)
+          anchorRef.current = {
+            nodeId: options.anchorNodeId,
+            beforeCenter: { cx: box.cx, cy: box.cy },
+            prevLocated: located
+          }
+        }
+      }
+
+      try {
+        const snapshotText = editorView ? editorView.state.doc.toString() : text
+        const outcome = await runOp(snapshotText, opFn, args, {
+          beforeDb: snapshotText === text ? freshBeforeDb : undefined,
+          verify
+        })
+        if (!outcome.ok) {
+          anchorRef.current = null
+          setOpError(outcome.error)
+          onOpError?.(outcome.error)
+          return false
+        }
+
+        const baseEffects = opEffects?.({
+          opName: options?.opName ?? 'op',
+          deletedNodeIds: options?.deletedNodeIds ?? [],
+          renamedNodeIds: options?.renamedNodeIds ?? {}
+        })
+        const extra = options?.extraEffects?.(outcome.selection)
+        const effects = extra?.length ? [...(baseEffects ?? []), ...extra] : baseEffects
+
+        if (editorView) {
+          const dispatched = dispatchPatches(editorView, outcome.patches, {
+            expectedDoc: snapshotText,
+            effects
+          })
+          if (!dispatched && (outcome.patches.length > 0 || (effects && effects.length > 0))) {
+            anchorRef.current = null
+            const msg = 'Document changed, try again'
+            setOpError(msg)
+            onOpError?.(msg)
+            return false
+          }
+        } else if (onApplyPatches) {
+          onApplyPatches(outcome.patches, outcome.nextText)
+        }
+
+        if (outcome.selection) {
+          updateSelection({
+            nodes: outcome.selection.nodes ?? [],
+            edges: outcome.selection.edges ?? []
+          })
+        } else if (options?.nextSelectionFallback) {
+          updateSelection(options.nextSelectionFallback)
+        }
+
+        return true
+      } finally {
+        busyOpRef.current = false
+      }
+    },
+    [
+      containerEl,
+      editorView,
+      freshBeforeDb,
+      located,
+      onApplyPatches,
+      onOpError,
+      opEffects,
+      readOnlyReason,
+      text,
+      updateSelection,
+      verify
+    ]
+  )
+
+  const executeOpForNodes = useCallback(
+    async <TArgs,>(
+      opFn: OpFn<TArgs>,
+      nodeIds: readonly string[],
+      makeArgs: (id: string) => TArgs,
+      opName = 'nodeOp'
+    ): Promise<boolean> => {
+      if (readOnlyReason || busyOpRef.current || nodeIds.length === 0) return false
+      busyOpRef.current = true
+      setOpError(null)
+      try {
+        let currentText = editorView ? editorView.state.doc.toString() : text
+        for (const id of nodeIds) {
+          const outcome = await runOp(currentText, opFn, makeArgs(id), { verify })
+          if (!outcome.ok) {
+            setOpError(outcome.error)
+            onOpError?.(outcome.error)
+            return false
+          }
+          const effects = opEffects?.({ opName, deletedNodeIds: [], renamedNodeIds: {} })
+          if (editorView) {
+            const dispatched = dispatchPatches(editorView, outcome.patches, {
+              expectedDoc: currentText,
+              effects
+            })
+            if (!dispatched && (outcome.patches.length > 0 || (effects && effects.length > 0))) {
+              const msg = 'Document changed, try again'
+              setOpError(msg)
+              onOpError?.(msg)
+              return false
+            }
+            currentText = editorView.state.doc.toString()
+          } else if (onApplyPatches) {
+            onApplyPatches(outcome.patches, outcome.nextText)
+            currentText = outcome.nextText
+          }
+        }
+        return true
+      } finally {
+        busyOpRef.current = false
+      }
+    },
+    [editorView, onApplyPatches, onOpError, opEffects, readOnlyReason, text, verify]
+  )
+
+  const executeOpForEdges = useCallback(
+    async <TArgs,>(
+      opFn: OpFn<TArgs>,
+      edgeIndices: readonly number[],
+      makeArgs: (index: number) => TArgs,
+      opName = 'edgeOp'
+    ): Promise<boolean> => {
+      if (readOnlyReason || busyOpRef.current || edgeIndices.length === 0) return false
+      busyOpRef.current = true
+      setOpError(null)
+      try {
+        let currentText = editorView ? editorView.state.doc.toString() : text
+        for (const index of edgeIndices) {
+          const outcome = await runOp(currentText, opFn, makeArgs(index), { verify })
+          if (!outcome.ok) {
+            setOpError(outcome.error)
+            onOpError?.(outcome.error)
+            return false
+          }
+          const effects = opEffects?.({ opName, deletedNodeIds: [], renamedNodeIds: {} })
+          if (editorView) {
+            const dispatched = dispatchPatches(editorView, outcome.patches, {
+              expectedDoc: currentText,
+              effects
+            })
+            if (!dispatched && (outcome.patches.length > 0 || (effects && effects.length > 0))) {
+              const msg = 'Document changed, try again'
+              setOpError(msg)
+              onOpError?.(msg)
+              return false
+            }
+            currentText = editorView.state.doc.toString()
+          } else if (onApplyPatches) {
+            onApplyPatches(outcome.patches, outcome.nextText)
+            currentText = outcome.nextText
+          }
+        }
+        return true
+      } finally {
+        busyOpRef.current = false
+      }
+    },
+    [editorView, onApplyPatches, onOpError, opEffects, readOnlyReason, text, verify]
+  )
+
+  const revealSelectionInCode = useCallback(() => {
+    if (!onRevealInCode) return
+    const sourceText = editorView ? editorView.state.doc.toString() : text
+    const statements = splitStatements(sourceText)
+    const ranges = selectionToRanges(model, selection, { statements })
+    onRevealInCode(ranges.map((r) => ({ from: r.from, to: r.to })))
+  }, [editorView, model, onRevealInCode, selection, text])
+
+  const deleteSelected = useCallback(async () => {
+    if (selection.nodes.length > 0) {
+      const deletedIds = [...selection.nodes]
+      const ok = await executeOp(
+        ops.deleteNode,
+        { ids: deletedIds },
+        {
+          nextSelectionFallback: EMPTY_SELECTION,
+          opName: 'deleteNode',
+          deletedNodeIds: deletedIds
+        }
+      )
+      if (ok && !opEffects) {
+        onNodesDeleted?.(deletedIds)
+      }
+      return
+    }
+    if (selection.edges.length > 0) {
+      // Delete highest index first when multiple edges are selected so indices don't shift
+      const descending = [...selection.edges].sort((a, b) => b - a)
+      if (descending.length === 1) {
+        await executeOp(
+          ops.deleteEdge,
+          { index: descending[0] },
+          { nextSelectionFallback: EMPTY_SELECTION, opName: 'deleteEdge' }
+        )
+        return
+      }
+      // Multiple edges: compose sequential patches in descending order via runOp
+      const initialText = editorView ? editorView.state.doc.toString() : text
+      let currentText = initialText
+      const combinedOutcomes: Patch[] = []
+      for (const idx of descending) {
+        const res = await runOp(currentText, ops.deleteEdge, { index: idx }, { verify })
+        if (!res.ok) {
+          setOpError(res.error)
+          onOpError?.(res.error)
+          return
+        }
+        currentText = res.nextText
+        combinedOutcomes.push(...res.patches)
+      }
+      const effects = opEffects?.({
+        opName: 'deleteEdge',
+        deletedNodeIds: [],
+        renamedNodeIds: {}
+      })
+      if (editorView) {
+        const dispatched = viewReplaceDoc(editorView, initialText, currentText, effects)
+        if (!dispatched) {
+          const msg = 'Document changed, try again'
+          setOpError(msg)
+          onOpError?.(msg)
+          return
+        }
+      } else if (onApplyPatches) {
+        onApplyPatches(combinedOutcomes, currentText)
+      }
+      updateSelection(EMPTY_SELECTION)
+    }
+  }, [
+    editorView,
+    executeOp,
+    onApplyPatches,
+    onNodesDeleted,
+    onOpError,
+    opEffects,
+    ops.deleteEdge,
+    ops.deleteNode,
+    selection.edges,
+    selection.nodes,
+    text,
+    updateSelection,
+    verify
+  ])
+
+  const readLabelMetrics = useCallback(
+    (
+      kind: InlineEditState['kind'],
+      rootOrLabelEl: Element | null,
+      fallbackBox: Box
+    ): Omit<
+      InlineEditState,
+      | 'kind'
+      | 'nodeId'
+      | 'edgeIndex'
+      | 'initialHtml'
+      | 'initialSerialized'
+      | 'isMarkdown'
+      | 'overflowing'
+    > => {
+      const isNode = kind === 'node'
+      const scale = safePanzoomScale(panzoomTransform.scale)
+      const labelEl = isNode
+        ? (rootOrLabelEl?.querySelector('.label, foreignObject, text') ?? null)
+        : rootOrLabelEl
+      const textEl =
+        labelEl?.querySelector('.nodeLabel, .edgeLabel') ??
+        labelEl?.querySelector('span, p, div, tspan, text') ??
+        labelEl ??
+        rootOrLabelEl
+      const shapeEl = isNode
+        ? (rootOrLabelEl?.querySelector('rect, polygon, path, circle, ellipse') ?? null)
+        : null
+
+      const rawLabelBox = labelEl && containerEl ? bbox(labelEl, containerEl) : null
+      const labelBox =
+        rawLabelBox && rawLabelBox.width > 2 && rawLabelBox.height > 2 ? rawLabelBox : null
+
+      let fontFamily = 'var(--font-ui)'
+      let fontSizePxAtOpen = 14 * scale
+      let fontWeight = '400'
+      let baseLineHeight: BaseLineHeight = { kind: 'raw', value: '1.35' }
+      let color = 'var(--text-primary)'
+
+      if (textEl && typeof window !== 'undefined') {
+        const cs = window.getComputedStyle(textEl)
+        if (cs.fontFamily) fontFamily = cs.fontFamily
+        const rawFs = parseFloat(cs.fontSize)
+        if (Number.isFinite(rawFs) && rawFs > 0) fontSizePxAtOpen = rawFs * scale
+        if (cs.fontWeight) fontWeight = cs.fontWeight
+        const rawLh = parseFloat(cs.lineHeight)
+        if (Number.isFinite(rawLh) && rawLh > 0 && cs.lineHeight.endsWith('px')) {
+          const lineHeightPxAtOpen = rawLh * scale
+          baseLineHeight = { kind: 'px', valueSvg: lineHeightPxAtOpen / scale }
+        } else if (cs.lineHeight && cs.lineHeight !== 'normal') {
+          baseLineHeight = { kind: 'raw', value: cs.lineHeight }
+        }
+        if (cs.color && cs.color !== 'rgba(0, 0, 0, 0)') color = cs.color
+      }
+
+      const baseFontSizeSvg = fontSizePxAtOpen / scale
+
+      let fillBg = 'var(--bg-surface)'
+      if (shapeEl && typeof window !== 'undefined') {
+        const fill = window.getComputedStyle(shapeEl).fill
+        if (fill && fill !== 'none' && fill !== 'rgba(0, 0, 0, 0)' && !fill.startsWith('url(')) {
+          fillBg = fill
+        }
+      }
+
+      const cSize = getContainerDimensions(containerEl)
+      const initialAnchorFallbackLocalBox = unprojectBoxFromPanzoom(
+        fallbackBox,
+        cSize,
+        panzoomTransform
+      )
+      const initialAnchorLabelLocalBox = labelBox
+        ? unprojectBoxFromPanzoom(labelBox, cSize, panzoomTransform)
+        : null
+
+      return {
+        fillBg,
+        fontFamily,
+        fontWeight,
+        baseFontSizeSvg,
+        baseLineHeight,
+        color,
+        initialAnchorFallbackLocalBox,
+        initialAnchorLabelLocalBox
+      }
+    },
+    [containerEl, panzoomTransform]
+  )
+
+  const normalizeInitialSerialized = (initialHtml: string, isMarkdown: boolean): string => {
+    const tmp = document.createElement('div')
+    tmp.innerHTML = initialHtml
+    return editableHtmlToLabel(tmp, isMarkdown)
+  }
+
+  const openNodeInlineEdit = useCallback(
+    (nodeId: string) => {
+      const box = nodeBoxes.get(nodeId)
+      const node = model.nodes.get(nodeId)
+      if (!box || !node) return
+      inlineCancelledRef.current = false
+      setOpenMenu(null)
+      const isMarkdown = isMarkdownStringLabel(node.label) || hasUnsupportedHtmlTags(node.label)
+      const initialHtml = labelToEditableHtml(node.label, isMarkdown)
+      const initialSerialized = normalizeInitialSerialized(initialHtml, isMarkdown)
+      const metrics = readLabelMetrics('node', located?.nodes.get(nodeId) ?? null, box)
+      setInlineEdit({
+        kind: 'node',
+        nodeId,
+        ...metrics,
+        initialHtml,
+        initialSerialized,
+        isMarkdown,
+        overflowing: false
+      })
+    },
+    [located, model.nodes, nodeBoxes, readLabelMetrics]
+  )
+
+  const openEdgeInlineEdit = useCallback(
+    (edgeIndex: number) => {
+      const geom = edgeGeoms.get(edgeIndex)
+      const edge = model.edges[edgeIndex]
+      if (!geom || !edge) return
+      inlineCancelledRef.current = false
+      setOpenMenu(null)
+      const scale = safePanzoomScale(panzoomTransform.scale)
+      const initial = edge.label ?? ''
+      const isMarkdown = isMarkdownStringLabel(initial) || hasUnsupportedHtmlTags(initial)
+      const initialHtml = labelToEditableHtml(initial, isMarkdown)
+      const initialSerialized = normalizeInitialSerialized(initialHtml, isMarkdown)
+      const fallback: Box = geom.labelBox ?? {
+        x: geom.midpoint.x - 40 * scale,
+        y: geom.midpoint.y - 12 * scale,
+        width: 80 * scale,
+        height: 24 * scale,
+        cx: geom.midpoint.x,
+        cy: geom.midpoint.y
+      }
+      const metrics = readLabelMetrics(
+        'edge',
+        located?.edgeLabelsByIndex.get(edgeIndex) ?? null,
+        fallback
+      )
+      setInlineEdit({
+        kind: 'edge',
+        edgeIndex,
+        ...metrics,
+        initialHtml,
+        initialSerialized,
+        isMarkdown,
+        overflowing: false
+      })
+    },
+    [edgeGeoms, located, model.edges, panzoomTransform.scale, readLabelMetrics]
+  )
+
+  const openClusterInlineEdit = useCallback(
+    (clusterId: string) => {
+      const box = clusterBoxes.get(clusterId)
+      const subgraph = model.subgraphs.find((s) => s.id === clusterId)
+      if (!box || !subgraph) return
+      inlineCancelledRef.current = false
+      setOpenMenu(null)
+      const scale = safePanzoomScale(panzoomTransform.scale)
+      const isMarkdown =
+        isMarkdownStringLabel(subgraph.title) || hasUnsupportedHtmlTags(subgraph.title)
+      const initialHtml = labelToEditableHtml(subgraph.title, isMarkdown)
+      const initialSerialized = normalizeInitialSerialized(initialHtml, isMarkdown)
+      const clusterEl = located?.clusters.get(clusterId)
+      const clusterLabelEl = clusterEl?.querySelector('.cluster-label, .label') ?? null
+      const fallback: Box = {
+        x: box.x,
+        y: box.y + 4 * scale,
+        width: box.width,
+        height: 28 * scale,
+        cx: box.cx,
+        cy: box.y + 18 * scale
+      }
+      const metrics = readLabelMetrics('cluster', clusterLabelEl, fallback)
+      setInlineEdit({
+        kind: 'cluster',
+        nodeId: clusterId,
+        ...metrics,
+        initialHtml,
+        initialSerialized,
+        isMarkdown,
+        overflowing: false
+      })
+    },
+    [clusterBoxes, located, model.subgraphs, panzoomTransform.scale, readLabelMetrics]
+  )
+
+  // Populate contenteditable, focus, and select all when inline edit opens
+  const inlineEditKey = inlineEdit
+    ? `${inlineEdit.kind}:${inlineEdit.nodeId ?? ''}:${inlineEdit.edgeIndex ?? ''}`
+    : null
+  useEffect(() => {
+    if (!inlineEditKey || !inlineEdit) return
+    const el = inlineContentRef.current
+    if (!el) return
+    el.innerHTML = inlineEdit.initialHtml
+    el.focus()
+    const sel = window.getSelection()
+    if (sel) {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      sel.removeAllRanges()
+      sel.addRange(range)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inlineEditKey])
+
+  // Re-derive inline editor geometry and typography on every panzoom transform change or re-render
+  const inlineKind = inlineEdit?.kind
+  const inlineNodeId = inlineEdit?.nodeId
+  const inlineEdgeIndex = inlineEdit?.edgeIndex
+  const inlineBaseFontSizeSvg = inlineEdit?.baseFontSizeSvg
+  const inlineBaseLineHeight = inlineEdit?.baseLineHeight
+  const inlineOverflowing = inlineEdit?.overflowing ?? false
+  const inlineInitFallbackBox = inlineEdit?.initialAnchorFallbackLocalBox
+  const inlineInitLabelBox = inlineEdit?.initialAnchorLabelLocalBox ?? null
+
+  useLayoutEffect(() => {
+    if (
+      !inlineEditKey ||
+      !inlineKind ||
+      inlineBaseFontSizeSvg === undefined ||
+      !inlineBaseLineHeight ||
+      !inlineInitFallbackBox
+    ) {
+      inlineAnchorRef.current = null
+      inlineGeomRef.current = null
+      return
+    }
+
+    if (inlineAnchorRef.current?.key !== inlineEditKey) {
+      inlineAnchorRef.current = {
+        key: inlineEditKey,
+        fallbackLocalBox: inlineInitFallbackBox,
+        labelLocalBox: inlineInitLabelBox
+      }
+    }
+
+    const transform: PanzoomTransform = {
+      x: panzoomTransform.x,
+      y: panzoomTransform.y,
+      scale: panzoomTransform.scale
+    }
+    const scale = safePanzoomScale(transform.scale)
+    const cSize = getContainerDimensions(containerEl)
+    const resolved = resolveLiveInlineBoxes(
+      inlineKind,
+      inlineNodeId,
+      inlineEdgeIndex,
+      located,
+      containerEl,
+      scale
+    )
+
+    const fallbackBox = resolved.found
+      ? resolved.fallbackBox
+      : projectBoxWithPanzoom(inlineAnchorRef.current.fallbackLocalBox, cSize, transform)
+    const labelBox = resolved.found
+      ? resolved.labelBox
+      : inlineAnchorRef.current.labelLocalBox
+        ? projectBoxWithPanzoom(inlineAnchorRef.current.labelLocalBox, cSize, transform)
+        : null
+
+    if (resolved.found) {
+      inlineAnchorRef.current = {
+        key: inlineEditKey,
+        fallbackLocalBox: unprojectBoxFromPanzoom(fallbackBox, cSize, transform),
+        labelLocalBox: labelBox ? unprojectBoxFromPanzoom(labelBox, cSize, transform) : null
+      }
+    }
+
+    const geom = computeInlineGeometry({
+      kind: inlineKind,
+      fallbackBox,
+      labelBox,
+      scale,
+      baseFontSizeSvg: inlineBaseFontSizeSvg,
+      baseLineHeight: inlineBaseLineHeight,
+      overflowing: inlineOverflowing
+    })
+    inlineGeomRef.current = geom
+
+    const editorEl = inlineEditorRef.current
+    if (editorEl) {
+      editorEl.style.left = `${geom.left}px`
+      editorEl.style.top = `${geom.top}px`
+      editorEl.style.width = inlineOverflowing ? 'auto' : `${geom.width}px`
+      editorEl.style.minWidth = `${geom.width}px`
+      editorEl.style.maxWidth = `${geom.maxWidth}px`
+      editorEl.style.minHeight = `${geom.height}px`
+      editorEl.style.padding = geom.padding
+      editorEl.style.borderRadius = inlineOverflowing ? `${geom.borderRadius}px` : ''
+    }
+
+    const contentEl = inlineContentRef.current
+    if (contentEl) {
+      contentEl.style.fontSize = `${geom.fontSizePx}px`
+      contentEl.style.lineHeight = geom.lineHeight
+    }
+  }, [
+    containerEl,
+    inlineBaseFontSizeSvg,
+    inlineBaseLineHeight,
+    inlineEditKey,
+    inlineEdgeIndex,
+    inlineInitFallbackBox,
+    inlineInitLabelBox,
+    inlineKind,
+    inlineNodeId,
+    inlineOverflowing,
+    located,
+    panzoomTransform.scale,
+    panzoomTransform.x,
+    panzoomTransform.y,
+    resizeTick
+  ])
+
+  // Hide original rendered Mermaid label while WYSIWYG editor is open
+  useEffect(() => {
+    if (!inlineKind || !located) return
+    let el: Element | null = null
+    if (inlineKind === 'node' && inlineNodeId) {
+      const rootEl = located.nodes.get(inlineNodeId)
+      el = rootEl?.querySelector('.label, foreignObject, text') ?? null
+    } else if (inlineKind === 'edge' && inlineEdgeIndex !== undefined) {
+      el = located.edgeLabelsByIndex.get(inlineEdgeIndex) ?? null
+    } else if (inlineKind === 'cluster' && inlineNodeId) {
+      const rootEl = located.clusters.get(inlineNodeId)
+      el = rootEl?.querySelector('.cluster-label, .label') ?? null
+    }
+    if (!(el instanceof SVGElement || el instanceof HTMLElement)) return
+    const prevVis = el.style.visibility
+    el.style.visibility = 'hidden'
+    return () => {
+      el.style.visibility = prevVis
+    }
+  }, [inlineEdgeIndex, inlineKind, inlineNodeId, located])
+
+  // Auto-open in-box editor on newly created node after '+' or Tab
+  useEffect(() => {
+    if (!pendingAutoEditRef.current || !editMode) return
+    if (selection.nodes.length !== 1 || selection.edges.length !== 0) return
+    const newId = selection.nodes[0]
+    if (!nodeBoxes.has(newId) || !model.nodes.has(newId)) return
+    const timer = window.setTimeout(() => {
+      if (!pendingAutoEditRef.current) return
+      pendingAutoEditRef.current = false
+      openNodeInlineEdit(newId)
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [
+    editMode,
+    model.nodes,
+    nodeBoxes,
+    openNodeInlineEdit,
+    selection.edges.length,
+    selection.nodes
+  ])
+
+  const runInlineCommit = useCallback(async () => {
+    if (!inlineEdit || inlineCancelledRef.current) {
+      setInlineEdit(null)
+      return
+    }
+    const el = inlineContentRef.current
+    const draft = el ? editableHtmlToLabel(el, inlineEdit.isMarkdown) : inlineEdit.initialSerialized
+    const { kind, nodeId, edgeIndex, initialSerialized } = inlineEdit
+
+    if (draft === initialSerialized) {
+      setInlineEdit(null)
+      return
+    }
+
+    if (kind === 'node' && nodeId) {
+      if (draft.trim().length === 0) {
+        setInlineEdit(null)
+        return
+      }
+      const ok = await executeOp(
+        ops.renameLabel,
+        { id: nodeId, label: draft },
+        { anchorNodeId: nodeId, opName: 'renameLabel' }
+      )
+      if (ok) setInlineEdit(null)
+      else inlineContentRef.current?.focus()
+    } else if (kind === 'edge' && edgeIndex !== undefined) {
+      const nextLabel = draft.trim() === '' ? null : draft
+      const ok = await executeOp(
+        ops.setEdgeLabel,
+        { index: edgeIndex, label: nextLabel },
+        { opName: 'setEdgeLabel' }
+      )
+      if (ok) setInlineEdit(null)
+      else inlineContentRef.current?.focus()
+    } else if (kind === 'cluster' && nodeId) {
+      if (draft.trim().length === 0) {
+        setInlineEdit(null)
+        return
+      }
+      const ok = await executeOp(
+        ops.renameSubgraph,
+        { id: nodeId, title: draft },
+        {
+          nextSelectionFallback: { nodes: [], edges: [], clusters: [nodeId] },
+          opName: 'renameSubgraph'
+        }
+      )
+      if (ok) setInlineEdit(null)
+      else inlineContentRef.current?.focus()
+    }
+  }, [executeOp, inlineEdit, ops.renameLabel, ops.renameSubgraph, ops.setEdgeLabel])
+
+  const inlineCommitInFlightRef = useRef(false)
+  const commitInlineEdit = useCallback(async () => {
+    if (inlineCommitInFlightRef.current) return
+    inlineCommitInFlightRef.current = true
+    try {
+      await runInlineCommit()
+    } finally {
+      inlineCommitInFlightRef.current = false
+    }
+  }, [runInlineCommit])
+
+  const cancelInlineEdit = useCallback(() => {
+    inlineCancelledRef.current = true
+    setInlineEdit(null)
+  }, [])
+
+  // Outside pointerdown (capture, so panzoom/canvas handlers can't swallow it) or window blur
+  // commits the inline editor and drops focus.
+  const commitInlineEditRef = useRef(commitInlineEdit)
+  useEffect(() => {
+    commitInlineEditRef.current = commitInlineEdit
+  }, [commitInlineEdit])
+  const isInlineEditing = inlineEdit !== null
+  useEffect(() => {
+    if (!isInlineEditing) return
+    const onPointerDown = (e: PointerEvent): void => {
+      const target = e.target as Element | null
+      if (target && inlineEditorRef.current?.contains(target)) return
+      if (
+        target?.closest?.(
+          '.canvas-floating-toolbar, [role="toolbar"], [role="menu"], [role="dialog"], [role="listbox"]'
+        )
+      ) {
+        return
+      }
+      const active = document.activeElement
+      if (active instanceof HTMLElement && inlineEditorRef.current?.contains(active)) {
+        active.blur() // onBlur commits
+      }
+      void commitInlineEditRef.current()
+    }
+    const onWindowBlur = (): void => {
+      void commitInlineEditRef.current()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('blur', onWindowBlur)
+    }
+  }, [isInlineEditing])
+
+  // Empty background click to deselect (ignores drags > 4px)
+  useEffect(() => {
+    if (!editMode || !containerEl) return
+    let downPos: { x: number; y: number } | null = null
+
+    const onPointerDown = (e: PointerEvent): void => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.panzoom-exclude') || target?.closest('.canvas-mode-bar')) {
+        downPos = null
+        return
+      }
+      downPos = { x: e.clientX, y: e.clientY }
+    }
+
+    const onClick = (e: MouseEvent): void => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.panzoom-exclude') || target?.closest('.canvas-mode-bar')) {
+        downPos = null
+        return
+      }
+      if (downPos) {
+        const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y)
+        downPos = null
+        if (dist > 4) return
+      }
+      setOpenMenu(null)
+      setConnectFromId(null)
+      if (selection.nodes.length > 0 || selection.edges.length > 0 || selection.clusters?.length) {
+        updateSelection(EMPTY_SELECTION)
+      }
+    }
+
+    containerEl.addEventListener('pointerdown', onPointerDown)
+    containerEl.addEventListener('click', onClick)
+    return () => {
+      containerEl.removeEventListener('pointerdown', onPointerDown)
+      containerEl.removeEventListener('click', onClick)
+    }
+  }, [
+    containerEl,
+    editMode,
+    selection.clusters?.length,
+    selection.edges.length,
+    selection.nodes.length,
+    updateSelection
+  ])
+
+  // Connection drag listeners
+  const dragFromId = dragConnect?.fromId ?? null
+  useEffect(() => {
+    if (!dragFromId || !containerEl) return
+
+    const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
+      const rect = containerEl.getBoundingClientRect()
+      return {
+        x: clientX - rect.left + containerEl.scrollLeft,
+        y: clientY - rect.top + containerEl.scrollTop
+      }
+    }
+
+    const hitTestNode = (x: number, y: number, excludeId: string): string | null => {
+      const pad = 6
+      for (const [id, box] of nodeBoxes.entries()) {
+        if (id === excludeId) continue
+        if (
+          x >= box.x - pad &&
+          x <= box.x + box.width + pad &&
+          y >= box.y - pad &&
+          y <= box.y + box.height + pad
+        ) {
+          return id
+        }
+      }
+      return null
+    }
+
+    const onPointerMove = (e: PointerEvent): void => {
+      const pt = toLocal(e.clientX, e.clientY)
+      setDragConnect((prev) => {
+        if (!prev) return null
+        return {
+          ...prev,
+          currentX: pt.x,
+          currentY: pt.y,
+          targetId: hitTestNode(pt.x, pt.y, prev.fromId)
+        }
+      })
+    }
+
+    const onPointerUp = (e: PointerEvent): void => {
+      const pt = toLocal(e.clientX, e.clientY)
+      const targetId = hitTestNode(pt.x, pt.y, dragFromId)
+      setDragConnect(null)
+      if (targetId && targetId !== dragFromId) {
+        void executeOp(
+          ops.connect,
+          { from: dragFromId, to: targetId },
+          { anchorNodeId: dragFromId }
+        )
+      }
+    }
+
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+    }
+  }, [containerEl, dragFromId, executeOp, nodeBoxes, ops.connect])
+
+  // Manual-mode live node drag listeners
+  useEffect(() => {
+    if (!draggingNodeId) return
+
+    const onPointerMove = (e: PointerEvent): void => {
+      const st = dragMoveRef.current
+      if (!st) return
+      const screenDx = e.clientX - st.startClientX
+      const screenDy = e.clientY - st.startClientY
+      if (!st.moved && Math.hypot(screenDx, screenDy) < 3) return
+      st.moved = true
+
+      const svgDx = st.invMatrix.a * screenDx + st.invMatrix.c * screenDy
+      const svgDy = st.invMatrix.b * screenDx + st.invMatrix.d * screenDy
+      const rawX = st.startSvgPos.x + svgDx
+      const rawY = st.startSvgPos.y + svgDy
+      const nextX = e.altKey ? rawX : snapToGrid(rawX)
+      const nextY = e.altKey ? rawY : snapToGrid(rawY)
+      st.targetSvgPos = { x: nextX, y: nextY }
+
+      const appliedDx = nextX - st.startSvgPos.x
+      const appliedDy = nextY - st.startSvgPos.y
+      const nextTransform = `translate(${appliedDx}, ${appliedDy}) ${st.origNodeTransform}`.trim()
+      st.nodeEl.setAttribute('transform', nextTransform)
+
+      for (const edge of st.incidentEdges) {
+        if (edge.fromId === edge.toId) {
+          edge.pathEl.setAttribute(
+            'transform',
+            `translate(${appliedDx}, ${appliedDy}) ${edge.origPathTransform}`.trim()
+          )
+          continue
+        }
+        const pFrom =
+          edge.fromId === st.nodeId
+            ? st.targetSvgPos
+            : (st.svgNodeCenters.get(edge.fromId) ?? st.targetSvgPos)
+        const pTo =
+          edge.toId === st.nodeId
+            ? st.targetSvgPos
+            : (st.svgNodeCenters.get(edge.toId) ?? st.targetSvgPos)
+        const szFrom = st.svgNodeSizes.get(edge.fromId) ?? { hw: 40, hh: 22 }
+        const szTo = st.svgNodeSizes.get(edge.toId) ?? { hw: 40, hh: 22 }
+        const c0 = intersectBoxBoundary(pFrom.x, pFrom.y, szFrom.hw, szFrom.hh, pTo.x, pTo.y)
+        const c1 = intersectBoxBoundary(pTo.x, pTo.y, szTo.hw, szTo.hh, pFrom.x, pFrom.y)
+        edge.pathEl.setAttribute('d', `M ${c0.x} ${c0.y} L ${c1.x} ${c1.y}`)
+        if (edge.labelEl) {
+          edge.labelEl.setAttribute(
+            'transform',
+            `translate(${(c0.x + c1.x) / 2}, ${(c0.y + c1.y) / 2})`
+          )
+        }
+      }
+
+      setResizeTick((t) => t + 1)
+    }
+
+    const onPointerUp = (): void => {
+      const st = dragMoveRef.current
+      dragMoveRef.current = null
+      setDraggingNodeId(null)
+      if (!st || !st.moved) return
+
+      suppressNextClickRef.current = true
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false
+      }, 0)
+
+      if (st.targetSvgPos.x === st.startSvgPos.x && st.targetSvgPos.y === st.startSvgPos.y) {
+        if (st.origNodeTransform) st.nodeEl.setAttribute('transform', st.origNodeTransform)
+        else st.nodeEl.removeAttribute('transform')
+        for (const edge of st.incidentEdges) {
+          if (edge.origPathD) edge.pathEl.setAttribute('d', edge.origPathD)
+          if (edge.origPathTransform) edge.pathEl.setAttribute('transform', edge.origPathTransform)
+          else edge.pathEl.removeAttribute('transform')
+          if (edge.labelEl) {
+            if (edge.origLabelTransform)
+              edge.labelEl.setAttribute('transform', edge.origLabelTransform)
+            else edge.labelEl.removeAttribute('transform')
+          }
+        }
+        setResizeTick((t) => t + 1)
+        return
+      }
+
+      updateSelection({ nodes: [st.nodeId], edges: [] })
+      onCommitNodeDrag?.(st.nodeId, st.targetSvgPos)
+    }
+
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+    }
+  }, [draggingNodeId, onCommitNodeDrag, updateSelection])
+  // Keyboard shortcuts when edit mode is active
+  // Keyboard shortcuts when edit mode is active (scope: 'canvas' from shortcuts.ts)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+      if (isEditableEventTarget(e.target)) return
+
+      const activeEl = document.activeElement
+      const inCanvas =
+        !activeEl ||
+        activeEl === document.body ||
+        activeEl === document.documentElement ||
+        Boolean(containerEl?.contains(activeEl)) ||
+        Boolean(overlayRef.current?.contains(activeEl))
+      if (!inCanvas) return
+
+      if (
+        document.querySelector(
+          '[role="dialog"], .layout-picker-panel, [data-testid="layout-picker-panel"]'
+        )
+      ) {
+        return
+      }
+
+      const mod = e.metaKey || e.ctrlKey
+      const keyLower = e.key.toLowerCase()
+
+      // E: Toggle visual edit mode (id: toggleEditCanvas)
+      if (keyLower === 'e' && !mod && !e.shiftKey && !e.altKey) {
+        if (!readOnlyReason) {
+          e.preventDefault()
+          setEditMode(!editMode)
+        }
+        return
+      }
+
+      if (!editMode) return
+      if (e.key === 'Escape') {
+        if (inlineEdit) {
+          e.preventDefault()
+          cancelInlineEdit()
+        } else if (connectFromId) {
+          e.preventDefault()
+          setConnectFromId(null)
+        } else if (dragConnect) {
+          e.preventDefault()
+          setDragConnect(null)
+        } else if (openMenu) {
+          e.preventDefault()
+          setOpenMenu(null)
+        } else if (
+          selection.nodes.length > 0 ||
+          selection.edges.length > 0 ||
+          (selection.clusters?.length ?? 0) > 0
+        ) {
+          e.preventDefault()
+          updateSelection(EMPTY_SELECTION)
+        }
+        return
+      }
+
+      // Mod+A: Select all nodes
+      if (mod && !e.shiftKey && !e.altKey && keyLower === 'a') {
+        e.preventDefault()
+        updateSelection({ nodes: Array.from(model.nodes.keys()), edges: [] })
+        return
+      }
+
+      // Mod+Enter: Show selection in code
+      if (mod && e.key === 'Enter') {
+        if (
+          selection.nodes.length > 0 ||
+          selection.edges.length > 0 ||
+          (selection.clusters?.length ?? 0) > 0
+        ) {
+          e.preventDefault()
+          revealSelectionInCode()
+        }
+        return
+      }
+
+      // Mod+D: Duplicate single selected node
+      if (mod && !e.shiftKey && !e.altKey && keyLower === 'd') {
+        if (selection.nodes.length === 1 && selection.edges.length === 0) {
+          e.preventDefault()
+          const nodeId = selection.nodes[0]
+          void executeOp(ops.duplicateNode, { id: nodeId }, { anchorNodeId: nodeId })
+        }
+        return
+      }
+
+      // Mod+G: Group selection into subgraph
+      if (mod && !e.shiftKey && !e.altKey && keyLower === 'g') {
+        if (selection.nodes.length > 0) {
+          e.preventDefault()
+          void executeOp(
+            ops.createSubgraph,
+            { ids: selection.nodes, title: 'Group' },
+            { nextSelectionFallback: { nodes: selection.nodes, edges: [] } }
+          )
+        }
+        return
+      }
+
+      // Mod+Shift+G: Ungroup selected subgraph
+      if (mod && e.shiftKey && !e.altKey && keyLower === 'g') {
+        if (
+          selection.clusters?.length === 1 &&
+          selection.nodes.length === 0 &&
+          selection.edges.length === 0
+        ) {
+          e.preventDefault()
+          void executeOp(
+            ops.ungroupSubgraph,
+            { id: selection.clusters[0] },
+            { nextSelectionFallback: EMPTY_SELECTION }
+          )
+        }
+        return
+      }
+
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        if (selection.nodes.length > 0 || selection.edges.length > 0) {
+          e.preventDefault()
+          void deleteSelected()
+        }
+        return
+      }
+
+      if (e.key === 'F2' || (e.key === 'Enter' && !mod && !e.altKey && !e.shiftKey)) {
+        if (e.key === 'Enter') {
+          const activeTag = (document.activeElement as HTMLElement | null)?.tagName
+          if (activeTag === 'BUTTON' || activeTag === 'SELECT') return
+        }
+        if (selection.nodes.length === 1 && selection.edges.length === 0) {
+          e.preventDefault()
+          openNodeInlineEdit(selection.nodes[0])
+        } else if (selection.edges.length === 1 && selection.nodes.length === 0) {
+          e.preventDefault()
+          openEdgeInlineEdit(selection.edges[0])
+        } else if (
+          selection.clusters?.length === 1 &&
+          selection.nodes.length === 0 &&
+          selection.edges.length === 0
+        ) {
+          e.preventDefault()
+          openClusterInlineEdit(selection.clusters[0])
+        }
+        return
+      }
+
+      // Tab: Add connected node after selection
+      if (e.key === 'Tab' && !mod && !e.shiftKey && !e.altKey) {
+        if (selection.nodes.length === 1 && selection.edges.length === 0) {
+          e.preventDefault()
+          const nodeId = selection.nodes[0]
+          pendingAutoEditRef.current = true
+          void executeOp(ops.addNode, { after: nodeId }, { anchorNodeId: nodeId })
+        }
+        return
+      }
+
+      // C: Connect mode (then click target node)
+      if (keyLower === 'c' && !mod && !e.shiftKey && !e.altKey) {
+        if (selection.nodes.length === 1 && selection.edges.length === 0) {
+          e.preventDefault()
+          setOpenMenu(null)
+          setConnectFromId((prev) => (prev ? null : selection.nodes[0]))
+        }
+        return
+      }
+
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (selection.nodes.length === 1 && ops.moveStatement) {
+          e.preventDefault()
+          const nodeId = selection.nodes[0]
+          void executeOp(
+            ops.moveStatement,
+            { id: nodeId, direction: e.key === 'ArrowUp' ? 'up' : 'down' },
+            { anchorNodeId: nodeId }
+          )
+        }
+        return
+      }
+
+      // Arrow keys: Nudge selected node(s) in Manual layout (1px; Shift 10px)
+      if (
+        !mod &&
+        !e.altKey &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        if (layoutMode === 'manual' && selection.nodes.length > 0 && onCommitNodeDrag) {
+          e.preventDefault()
+          const step = e.shiftKey ? 10 : 1
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
+          for (const nodeId of selection.nodes) {
+            let basePos = manualPositions?.[nodeId]
+            if (!basePos && located) {
+              const el = located.nodes.get(nodeId)
+              const tAttr = el?.getAttribute('transform') ?? ''
+              const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(tAttr)
+              basePos = m ? { x: Number(m[1]), y: Number(m[2]) } : { x: 0, y: 0 }
+            }
+            if (basePos) {
+              onCommitNodeDrag(nodeId, { x: basePos.x + dx, y: basePos.y + dy })
+            }
+          }
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    cancelInlineEdit,
+    connectFromId,
+    deleteSelected,
+    dragConnect,
+    editMode,
+    executeOp,
+    inlineEdit,
+    layoutMode,
+    located,
+    manualPositions,
+    model.nodes,
+    onCommitNodeDrag,
+    openClusterInlineEdit,
+    openEdgeInlineEdit,
+    openMenu,
+    openNodeInlineEdit,
+    ops.addNode,
+    ops.createSubgraph,
+    ops.duplicateNode,
+    ops.moveStatement,
+    ops.ungroupSubgraph,
+    revealSelectionInCode,
+    selection.clusters,
+    containerEl,
+    readOnlyReason,
+    setEditMode,
+    selection.edges,
+    selection.nodes,
+    updateSelection
+  ])
+
+  const startNodeMoveDrag = (nodeId: string, e: React.PointerEvent): void => {
+    if (layoutMode !== 'manual' || !editMode || spacePanning) return
+    if (e.button !== 0 || e.shiftKey) return
+    if (!located || !svgRoot || !containerEl) return
+    const nodeEl = located.nodes.get(nodeId)
+    if (!nodeEl) return
+
+    e.stopPropagation()
+    setOpenMenu(null)
+
+    const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement
+    const ctm = typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
+    const fallbackScale = panzoomTransform.scale > 0 ? panzoomTransform.scale : 1
+    let invMatrix = { a: 1 / fallbackScale, b: 0, c: 0, d: 1 / fallbackScale }
+    if (ctm) {
+      const det = ctm.a * ctm.d - ctm.b * ctm.c
+      if (Math.abs(det) > 1e-6) {
+        invMatrix = {
+          a: ctm.d / det,
+          b: -ctm.b / det,
+          c: -ctm.c / det,
+          d: ctm.a / det
+        }
+      }
+    }
+
+    const svgNodeSizes = new Map<string, { hw: number; hh: number }>()
+    const svgNodeCenters = new Map<string, { x: number; y: number }>()
+    const effScale = ctm && Math.abs(ctm.a) > 1e-6 ? Math.hypot(ctm.a, ctm.b) : fallbackScale
+    for (const [id, el] of located.nodes.entries()) {
+      const box = bbox(el, containerEl)
+      let hw = Math.max(20, box.width / (2 * effScale))
+      let hh = Math.max(12, box.height / (2 * effScale))
+      const gfx = el as Partial<SVGGraphicsElement>
+      if (typeof gfx.getBBox === 'function') {
+        try {
+          const gb = gfx.getBBox()
+          if (gb.width > 0 && gb.height > 0) {
+            hw = gb.width / 2
+            hh = gb.height / 2
+          }
+        } catch {
+          // Ignore getBBox errors in headless environments
+        }
+      }
+      svgNodeSizes.set(id, { hw, hh })
+      const known = manualPositions?.[id]
+      if (known) {
+        svgNodeCenters.set(id, { x: known.x, y: known.y })
+      } else {
+        const tAttr = el.getAttribute('transform') ?? ''
+        const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(tAttr)
+        svgNodeCenters.set(id, m ? { x: Number(m[1]), y: Number(m[2]) } : { x: 0, y: 0 })
+      }
+    }
+
+    const startSvgPos = svgNodeCenters.get(nodeId) ?? { x: 0, y: 0 }
+    const incidentEdges: NonNullable<typeof dragMoveRef.current>['incidentEdges'] = []
+    for (const edge of model.edges) {
+      if (edge.from !== nodeId && edge.to !== nodeId) continue
+      const pathEl = located.edgesByIndex.get(edge.index)
+      if (!pathEl) continue
+      const labelEl = located.edgeLabelsByIndex.get(edge.index) ?? null
+      incidentEdges.push({
+        fromId: edge.from,
+        toId: edge.to,
+        pathEl,
+        origPathD: pathEl.getAttribute('d') ?? '',
+        origPathTransform: pathEl.getAttribute('transform') ?? '',
+        labelEl,
+        origLabelTransform: labelEl?.getAttribute('transform') ?? ''
+      })
+    }
+
+    dragMoveRef.current = {
+      nodeId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startSvgPos,
+      targetSvgPos: startSvgPos,
+      moved: false,
+      nodeEl,
+      origNodeTransform: nodeEl.getAttribute('transform') ?? '',
+      invMatrix,
+      svgNodeSizes,
+      svgNodeCenters,
+      incidentEdges
+    }
+    setDraggingNodeId(nodeId)
+  }
+
+  /** Root-SVG-space center and half size of a rendered node (Manual-layout coordinates). */
+  const nodeSvgGeometry = (id: string): { x: number; y: number; hw: number; hh: number } | null => {
+    const el = located?.nodes.get(id)
+    if (!el) return null
+    let hw = 40
+    let hh = 22
+    const gfx = el as Partial<SVGGraphicsElement>
+    if (typeof gfx.getBBox === 'function') {
+      try {
+        const gb = gfx.getBBox()
+        if (gb.width > 0 && gb.height > 0) {
+          hw = gb.width / 2
+          hh = gb.height / 2
+        }
+      } catch {
+        // getBBox is unavailable in headless environments; keep the defaults.
+      }
+    }
+    const known = manualPositions?.[id]
+    if (known) return { x: known.x, y: known.y, hw, hh }
+    const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(
+      el.getAttribute('transform') ?? ''
+    )
+    return m ? { x: Number(m[1]), y: Number(m[2]), hw, hh } : null
+  }
+
+  /** Converts viewport client coordinates to root-SVG-space (the space of manual positions). */
+  const clientToSvgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    if (!svgRoot) return null
+    const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement
+    const ctm = typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
+    if (!ctm) return null
+    const det = ctm.a * ctm.d - ctm.b * ctm.c
+    if (Math.abs(det) < 1e-9) return null
+    const dx = clientX - ctm.e
+    const dy = clientY - ctm.f
+    return { x: (ctm.d * dx - ctm.c * dy) / det, y: (-ctm.b * dx + ctm.a * dy) / det }
+  }
+
+  /**
+   * First grid-aligned spot at or after `start` where a new node does not come within
+   * COLLISION_MARGIN of an existing one: steps along `dir` first, then shifts perpendicular
+   * (alternating sides) and retries the sweep.
+   */
+  const findFreeSpot = (
+    start: { x: number; y: number },
+    dir: { x: number; y: number }
+  ): { x: number; y: number } => {
+    const obstacles: { x: number; y: number; hw: number; hh: number }[] = []
+    for (const id of located?.nodes.keys() ?? []) {
+      const g = nodeSvgGeometry(id)
+      if (g) obstacles.push(g)
+    }
+    const free = (x: number, y: number): boolean =>
+      !obstacles.some(
+        (o) =>
+          Math.abs(o.x - x) < o.hw + NEW_NODE_HALF.hw + COLLISION_MARGIN &&
+          Math.abs(o.y - y) < o.hh + NEW_NODE_HALF.hh + COLLISION_MARGIN
+      )
+    const step = 2 * MANUAL_GRID_SIZE
+    const perp = { x: -dir.y, y: dir.x }
+    const shifts = [0, 1, -1, 2, -2, 3, -3, 4, -4]
+    for (const j of shifts) {
+      for (let k = 0; k < 40; k++) {
+        const x = snapToGrid(start.x + dir.x * step * k + perp.x * step * 4 * j)
+        const y = snapToGrid(start.y + dir.y * step * k + perp.y * step * 4 * j)
+        if (free(x, y)) return { x, y }
+      }
+    }
+    return { x: snapToGrid(start.x), y: snapToGrid(start.y) }
+  }
+
+  /** Effect that stores `pos` for `newId` in the same transaction as the node insertion. */
+  const positionEffect = (newId: string, pos: { x: number; y: number }): StateEffect<unknown>[] => [
+    setPositionsEffect.of({ ...clonePositions(manualPositions ?? {}), [newId]: pos })
+  ]
+
+  /** Adds a node connected to `nodeId`; in Manual layout it is placed on `side` of it. */
+  const addConnectedNode = (nodeId: string, side: HandleSide): void => {
+    pendingAutoEditRef.current = true
+    const geo = layoutMode === 'manual' && editorView ? nodeSvgGeometry(nodeId) : null
+    let target: { x: number; y: number } | null = null
+    if (geo) {
+      const reachX = geo.hw + NEW_NODE_HALF.hw + NEW_NODE_GAP
+      const reachY = geo.hh + NEW_NODE_HALF.hh + NEW_NODE_GAP
+      const dir = {
+        x: side === 'right' ? 1 : side === 'left' ? -1 : 0,
+        y: side === 'bottom' ? 1 : side === 'top' ? -1 : 0
+      }
+      target = findFreeSpot({ x: geo.x + dir.x * reachX, y: geo.y + dir.y * reachY }, dir)
+    }
+    void executeOp(
+      ops.addNode,
+      { after: nodeId },
+      {
+        anchorNodeId: nodeId,
+        extraEffects: (sel) => {
+          const newId = sel?.nodes?.[0]
+          return target && newId ? positionEffect(newId, target) : []
+        }
+      }
+    )
+  }
+
+  /**
+   * Adds a free-standing node of `entry`'s shape. In Manual layout it lands at `client` (a drop
+   * point) or the viewport center, moved off any existing node; in Auto layout the engine decides.
+   */
+  const addShape = (entry: ShapeCatalogEntry, client?: { x: number; y: number }): void => {
+    pendingAutoEditRef.current = true
+    let target: { x: number; y: number } | null = null
+    if (layoutMode === 'manual' && editorView && containerEl) {
+      const rect = containerEl.getBoundingClientRect()
+      const at = client ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      const p = clientToSvgPoint(at.x, at.y)
+      if (p)
+        target = client
+          ? { x: snapToGrid(p.x), y: snapToGrid(p.y) }
+          : findFreeSpot(p, { x: 1, y: 0 })
+    }
+    void executeOp(
+      ops.addNode,
+      { shape: entry.shape },
+      {
+        extraEffects: (sel) => {
+          const newId = sel?.nodes?.[0]
+          return target && newId ? positionEffect(newId, target) : []
+        }
+      }
+    )
+  }
+
+  // Drag a shape from the sidebar and drop it on the canvas
+  const addShapeRef = useRef(addShape)
+  useEffect(() => {
+    addShapeRef.current = addShape
+  })
+  useEffect(() => {
+    if (!editMode || !containerEl) return
+    const hasShape = (e: DragEvent): boolean =>
+      Boolean(e.dataTransfer?.types.includes(SHAPE_DRAG_MIME))
+    const onDragOver = (e: DragEvent): void => {
+      if (!hasShape(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const onDrop = (e: DragEvent): void => {
+      if (!hasShape(e)) return
+      e.preventDefault()
+      const key = e.dataTransfer?.getData(SHAPE_DRAG_MIME)
+      const entry = SHAPE_CATALOG.find((s) => s.key === key)
+      if (entry) addShapeRef.current(entry, { x: e.clientX, y: e.clientY })
+    }
+    containerEl.addEventListener('dragover', onDragOver)
+    containerEl.addEventListener('drop', onDrop)
+    return () => {
+      containerEl.removeEventListener('dragover', onDragOver)
+      containerEl.removeEventListener('drop', onDrop)
+    }
+  }, [containerEl, editMode])
+
+  const startHandleDrag = (
+    fromId: string,
+    side: HandleSide,
+    box: Box,
+    e: React.PointerEvent
+  ): void => {
+    e.stopPropagation()
+    e.preventDefault()
+    const start = handleCoords(box, side)
+    setOpenMenu(null)
+    setDragConnect({
+      fromId,
+      startX: start.x,
+      startY: start.y,
+      currentX: start.x,
+      currentY: start.y,
+      targetId: null
+    })
+  }
+
+  const singleNodeId =
+    selection.nodes.length === 1 && selection.edges.length === 0 ? selection.nodes[0] : null
+  // Auto layout: one '+' on the flow-out side (innermost subgraph direction wins); Manual: all four.
+  const primaryAddSide = flowSide(
+    singleNodeId ? effectiveNodeDirection(model, singleNodeId) : model.direction
+  )
+  const visibleAddSides: readonly HandleSide[] =
+    layoutMode === 'manual' ? ADD_SIDES : [primaryAddSide]
+  const addOnTop = layoutMode === 'manual' || primaryAddSide === 'top'
+  const addOnBottom = layoutMode === 'manual' || primaryAddSide === 'bottom'
+  const singleNodeBox = singleNodeId ? (nodeBoxes.get(singleNodeId) ?? null) : null
+
+  const selectionAnchorBox = useMemo(() => {
+    if (!editMode) return null
+    if (selection.nodes.length > 0) {
+      const boxes = selection.nodes
+        .map((id) => nodeBoxes.get(id))
+        .filter((b): b is Box => Boolean(b))
+      return unionBoxes(boxes)
+    }
+    if (selection.edges.length > 0) {
+      const boxes = selection.edges
+        .map((idx) => {
+          const g = edgeGeoms.get(idx)
+          if (!g) return null
+          return (
+            g.labelBox ?? {
+              x: g.midpoint.x - 24,
+              y: g.midpoint.y - 12,
+              width: 48,
+              height: 24,
+              cx: g.midpoint.x,
+              cy: g.midpoint.y
+            }
+          )
+        })
+        .filter((b): b is Box => Boolean(b))
+      return unionBoxes(boxes)
+    }
+    if (selection.clusters?.length) {
+      const boxes = selection.clusters
+        .map((id) => clusterBoxes.get(id))
+        .filter((b): b is Box => Boolean(b))
+      return unionBoxes(boxes)
+    }
+    return null
+  }, [
+    clusterBoxes,
+    editMode,
+    edgeGeoms,
+    nodeBoxes,
+    selection.clusters,
+    selection.edges,
+    selection.nodes
+  ])
+
+  const toolbarPos = useMemo(() => {
+    if (!selectionAnchorBox) return null
+    // A single selected node carries '+' buttons; keep the toolbar clear of the ones it faces.
+    const single = selection.nodes.length === 1 && !selection.edges.length
+    const clearTop = single && addOnTop ? 34 : 0
+    const clearBottom = single && addOnBottom ? 34 : 0
+    const placeBelow = selectionAnchorBox.y < 72 + clearTop
+    const top = placeBelow
+      ? Math.min(
+          containerSize.height - 56,
+          selectionAnchorBox.y + selectionAnchorBox.height + 10 + clearBottom
+        )
+      : Math.max(8, selectionAnchorBox.y - 56 - clearTop)
+    const halfWidthPad = selection.nodes.length > 0 ? 225 : selection.clusters?.length ? 110 : 190
+    const left = clamp(
+      selectionAnchorBox.cx,
+      halfWidthPad,
+      Math.max(halfWidthPad, containerSize.width - halfWidthPad)
+    )
+    return { left, top }
+  }, [
+    containerSize.height,
+    containerSize.width,
+    selection.clusters?.length,
+    selection.edges.length,
+    selection.nodes.length,
+    selectionAnchorBox,
+    addOnTop,
+    addOnBottom
+  ])
+
+  const primaryNode = selection.nodes.length > 0 ? model.nodes.get(selection.nodes[0]) : undefined
+  const currentNodeShape = primaryNode ? normalizeNodeShape(primaryNode.shape) : 'rect'
+
+  const primaryEdgeIndex = selection.edges.length > 0 ? selection.edges[0] : -1
+  const primaryEdgeAppearance: EdgeAppearanceInfo = useMemo(() => {
+    if (primaryEdgeIndex < 0) {
+      return { head: 'arrow', both: false, line: 'normal' }
+    }
+    return getEdgeAppearance(model, primaryEdgeIndex) as EdgeAppearanceInfo
+  }, [model, primaryEdgeIndex])
+
+  // The toolbar icons show the theme default colours too, so resolve them whenever a node is
+  // selected (one cheap probe, re-read when the diagram re-renders).
+  const hasNodeSelection = selection.nodes.length > 0
+  const nodeThemeDefaults = useMemo(
+    () => (hasNodeSelection ? readNodeThemeDefaults(svgRoot) : null),
+    // `model` changes whenever the diagram (and its theme) re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hasNodeSelection, svgRoot, model]
+  )
+  const primaryNodeStyle = parseStyleProps(
+    model.styles.findLast((style) => style.targetId === selection.nodes[0])?.styles
+  )
+  const primaryEdgeStyle = parseStyleProps(
+    model.linkStyles.findLast(
+      (style) => !style.isDefault && style.indices.includes(selection.edges[0])
+    )?.styles
+  )
+  const primaryClusterId =
+    selection.clusters?.length === 1 && selection.nodes.length === 0 && selection.edges.length === 0
+      ? selection.clusters[0]
+      : null
+  const primaryCluster = primaryClusterId
+    ? model.subgraphs.find((subgraph) => subgraph.id === primaryClusterId)
+    : undefined
+
+  const dragEndPoint = useMemo(() => {
+    if (!dragConnect) return null
+    if (dragConnect.targetId) {
+      const targetBox = nodeBoxes.get(dragConnect.targetId)
+      if (targetBox) return { x: targetBox.cx, y: targetBox.cy }
+    }
+    return { x: dragConnect.currentX, y: dragConnect.currentY }
+  }, [dragConnect, nodeBoxes])
+
+  return (
+    <div
+      ref={overlayRef}
+      className={`canvas-overlay ${editMode ? 'is-edit-mode' : ''} ${spacePanning ? 'is-space-pan' : ''} ${connectFromId ? 'is-connect-mode' : ''}`}
+      data-testid="canvas-overlay"
+      aria-label="Diagram visual editor overlay"
+    >
+      {(showModeToggle || leadingControls) && (
+        <div className="canvas-mode-bar panzoom-exclude">
+          {leadingControls}
+          {showModeToggle && (
+            <>
+              <button
+                type="button"
+                className={`canvas-mode-pill ${editMode ? 'is-active' : ''}`}
+                aria-pressed={editMode}
+                aria-label={editMode ? 'Exit edit mode' : 'Enter edit mode'}
+                title={
+                  readOnlyReason ??
+                  (editMode ? 'Switch to read-only preview' : 'Edit diagram visually')
+                }
+                disabled={Boolean(readOnlyReason)}
+                onClick={() => setEditMode(!editMode)}
+              >
+                <span className="canvas-mode-dot" aria-hidden="true" />
+                {readOnlyReason ? 'Read-only' : editMode ? 'Edit Mode' : 'Edit'}
+              </button>
+
+              {editMode && (
+                <select
+                  className="canvas-direction-select"
+                  aria-label="Flowchart direction"
+                  value={model.direction ?? 'TB'}
+                  onChange={(e) => {
+                    const dir = e.target.value as FlowDirection
+                    void (async () => {
+                      if (layoutMode !== 'manual' || !layoutForText) {
+                        await executeOp(ops.setDirection, { direction: dir })
+                        return
+                      }
+                      // Manual positions would mask the new direction: lay the candidate text out
+                      // first, then commit direction edit + positions as one undoable transaction.
+                      const base = editorView ? editorView.state.doc.toString() : text
+                      let positions: PositionMap = {}
+                      try {
+                        const candidate = await runOp(
+                          base,
+                          ops.setDirection,
+                          { direction: dir },
+                          { verify }
+                        )
+                        if (candidate.ok) positions = await layoutForText(candidate.nextText)
+                      } catch (err) {
+                        console.error('Direction layout failed', err)
+                      }
+                      const hasLayout = Object.keys(positions).length > 0
+                      await executeOp(
+                        ops.setDirection,
+                        { direction: dir },
+                        hasLayout
+                          ? {
+                              extraEffects: () => [setPositionsEffect.of(clonePositions(positions))]
+                            }
+                          : undefined
+                      )
+                    })()
+                  }}
+                >
+                  {DIRECTIONS.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id} · {d.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {editMode && (
+        <ShapeSidebar
+          onAddShape={(entry) => addShape(entry)}
+          selectedNodeCount={selection.nodes.length}
+          onAddSubgraph={() => {
+            if (selection.nodes.length === 0) return
+            void executeOp(
+              ops.createSubgraph,
+              { ids: selection.nodes, title: 'Group' },
+              { nextSelectionFallback: { nodes: selection.nodes, edges: [] } }
+            )
+          }}
+        />
+      )}
+
+      {editMode && connectFromId && (
+        <div className="canvas-connect-hint panzoom-exclude" role="status">
+          Click a node to connect · Esc to cancel
+        </div>
+      )}
+
+      {editMode && (
+        <>
+          {/* SVG layer for edge hit paths, highlights, and connection drag preview */}
+          <svg className="canvas-overlay-svg" aria-hidden="false">
+            <defs>
+              <marker
+                id="canvas-connect-arrow"
+                markerWidth="8"
+                markerHeight="8"
+                refX="7"
+                refY="4"
+                orient="auto"
+              >
+                <path d="M 1 1 L 7 4 L 1 7 z" fill="var(--accent)" />
+              </marker>
+            </defs>
+
+            {Array.from(edgeGeoms.entries()).map(([edgeIndex, geom]) => {
+              const d = pointsToSvgPath(geom.points, geom.fallbackBox)
+              const isSelected = selection.edges.includes(edgeIndex)
+              const isHovered = hoveredEdgeIdx === edgeIndex
+              const edgeInfo = model.edges[edgeIndex]
+              const edgeLabel = edgeInfo
+                ? `Edge ${edgeInfo.from} to ${edgeInfo.to}${edgeInfo.label ? `: ${edgeInfo.label}` : ''}`
+                : `Edge ${edgeIndex}`
+
+              return (
+                <g key={edgeIndex}>
+                  {(isSelected || isHovered) && (
+                    <path
+                      d={d}
+                      className={`canvas-edge-highlight ${isSelected ? 'is-selected' : 'is-hovered'}`}
+                    />
+                  )}
+                  <path
+                    d={d}
+                    className="canvas-edge-hit panzoom-exclude"
+                    role="button"
+                    aria-label={edgeLabel}
+                    aria-pressed={isSelected}
+                    onMouseEnter={() => setHoveredEdgeIdx(edgeIndex)}
+                    onMouseLeave={() =>
+                      setHoveredEdgeIdx((prev) => (prev === edgeIndex ? null : prev))
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (e.shiftKey) {
+                        const exists = selection.edges.includes(edgeIndex)
+                        updateSelection({
+                          nodes: selection.nodes,
+                          edges: exists
+                            ? selection.edges.filter((idx) => idx !== edgeIndex)
+                            : [...selection.edges, edgeIndex]
+                        })
+                      } else {
+                        updateSelection({ nodes: [], edges: [edgeIndex] })
+                      }
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation()
+                      updateSelection({ nodes: [], edges: [edgeIndex] })
+                      openEdgeInlineEdit(edgeIndex)
+                    }}
+                  />
+                </g>
+              )
+            })}
+
+            {dragConnect && dragEndPoint && (
+              <line
+                className="canvas-connect-preview"
+                x1={dragConnect.startX}
+                y1={dragConnect.startY}
+                x2={dragEndPoint.x}
+                y2={dragEndPoint.y}
+                markerEnd="url(#canvas-connect-arrow)"
+              />
+            )}
+          </svg>
+
+          {/* Edge label hit boxes */}
+          {Array.from(edgeGeoms.entries()).map(([edgeIndex, geom]) => {
+            if (!geom.labelBox) return null
+            const isSelected = selection.edges.includes(edgeIndex)
+            return (
+              <div
+                key={`edge-lbl-${edgeIndex}`}
+                className="canvas-node-hit panzoom-exclude"
+                style={{
+                  left: geom.labelBox.x - 3,
+                  top: geom.labelBox.y - 2,
+                  width: geom.labelBox.width + 6,
+                  height: geom.labelBox.height + 4
+                }}
+                aria-hidden="true"
+                onMouseEnter={() => setHoveredEdgeIdx(edgeIndex)}
+                onMouseLeave={() => setHoveredEdgeIdx((prev) => (prev === edgeIndex ? null : prev))}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (e.shiftKey) {
+                    updateSelection({
+                      nodes: selection.nodes,
+                      edges: isSelected
+                        ? selection.edges.filter((idx) => idx !== edgeIndex)
+                        : [...selection.edges, edgeIndex]
+                    })
+                  } else {
+                    updateSelection({ nodes: [], edges: [edgeIndex] })
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation()
+                  updateSelection({ nodes: [], edges: [edgeIndex] })
+                  openEdgeInlineEdit(edgeIndex)
+                }}
+              />
+            )
+          })}
+
+          {/* Subgraph cluster hit boxes render below nodes so members remain selectable. */}
+          {Array.from(clusterBoxes.entries()).map(([clusterId, box]) => {
+            const isSelected = selection.clusters?.includes(clusterId) ?? false
+            return (
+              <div
+                key={`cluster-${clusterId}`}
+                role="button"
+                tabIndex={0}
+                data-cluster-id={clusterId}
+                aria-label={`Subgraph ${clusterId}: ${model.subgraphs.find((s) => s.id === clusterId)?.title ?? clusterId}`}
+                aria-pressed={isSelected}
+                className={`canvas-cluster-hit panzoom-exclude ${isSelected ? 'is-selected' : ''}`}
+                style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation()
+                  updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
+                  openClusterInlineEdit(clusterId)
+                }}
+              />
+            )
+          })}
+
+          {/* Node hit boxes */}
+          {Array.from(nodeBoxes.entries()).map(([nodeId, box]) => {
+            const isSelected = selection.nodes.includes(nodeId)
+            const isHovered = hoveredNodeId === nodeId && !dragConnect
+            const isDropTarget = dragConnect?.targetId === nodeId
+            const nodeModel = model.nodes.get(nodeId)
+
+            return (
+              <div
+                key={nodeId}
+                role="button"
+                tabIndex={0}
+                data-node-id={nodeId}
+                aria-label={`Node ${nodeId}: ${nodeModel?.label ?? nodeId}`}
+                aria-pressed={isSelected}
+                className={`canvas-node-hit panzoom-exclude ${isSelected ? 'is-selected' : ''} ${isHovered ? 'is-hovered' : ''} ${isDropTarget ? 'is-drop-target' : ''} ${layoutMode === 'manual' ? 'is-draggable' : ''} ${draggingNodeId === nodeId ? 'is-dragging' : ''} ${inlineEdit?.kind === 'node' && inlineEdit.nodeId === nodeId ? 'is-editing' : ''}`}
+                style={{
+                  left: box.x,
+                  top: box.y,
+                  width: box.width,
+                  height: box.height
+                }}
+                onMouseEnter={() => setHoveredNodeId(nodeId)}
+                onMouseLeave={() => setHoveredNodeId((prev) => (prev === nodeId ? null : prev))}
+                onPointerDown={(e) => startNodeMoveDrag(nodeId, e)}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (suppressNextClickRef.current) return
+                  if (connectFromId) {
+                    const fromId = connectFromId
+                    setConnectFromId(null)
+                    if (nodeId !== fromId) {
+                      void executeOp(
+                        ops.connect,
+                        { from: fromId, to: nodeId },
+                        { anchorNodeId: fromId }
+                      )
+                    }
+                    return
+                  }
+                  if (e.shiftKey) {
+                    const exists = selection.nodes.includes(nodeId)
+                    updateSelection({
+                      nodes: exists
+                        ? selection.nodes.filter((id) => id !== nodeId)
+                        : [...selection.nodes, nodeId],
+                      edges: selection.edges
+                    })
+                  } else {
+                    updateSelection({ nodes: [nodeId], edges: [] })
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation()
+                  updateSelection({ nodes: [nodeId], edges: [] })
+                  openNodeInlineEdit(nodeId)
+                }}
+              />
+            )
+          })}
+
+          {/* 4 side handles + '+' addNode button on single selected node */}
+          {singleNodeId && singleNodeBox && !inlineEdit && (
+            <>
+              {(['top', 'right', 'bottom', 'left'] as const).map((side) => {
+                const pt = handleCoords(singleNodeBox, side)
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    className="canvas-handle panzoom-exclude"
+                    data-handle-side={side}
+                    aria-label={`Connect from ${side} of ${singleNodeId}`}
+                    style={{ left: pt.x, top: pt.y }}
+                    onPointerDown={(e) => startHandleDrag(singleNodeId, side, singleNodeBox, e)}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                )
+              })}
+
+              {visibleAddSides.map((side) => {
+                const addPt = addBtnCoords(singleNodeBox, side)
+                const primary = side === primaryAddSide
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    className="canvas-add-btn panzoom-exclude"
+                    data-add-side={side}
+                    aria-label={
+                      primary
+                        ? `Add node after ${singleNodeId}`
+                        : `Add node ${side} of ${singleNodeId}`
+                    }
+                    title={`Add connected node (${side})`}
+                    style={{ left: addPt.x, top: addPt.y }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      addConnectedNode(singleNodeId, side)
+                    }}
+                  >
+                    +
+                  </button>
+                )
+              })}
+            </>
+          )}
+
+          {/* Inline label editor */}
+          {inlineEdit && (
+            <div
+              ref={inlineEditorRef}
+              className="canvas-inline-editor panzoom-exclude"
+              style={{
+                background: inlineEdit.overflowing ? inlineEdit.fillBg : 'transparent',
+                borderRadius: inlineEdit.overflowing
+                  ? 6 * safePanzoomScale(panzoomTransform.scale)
+                  : undefined,
+                padding: inlineEdit.overflowing
+                  ? `${2 * safePanzoomScale(panzoomTransform.scale)}px ${6 * safePanzoomScale(panzoomTransform.scale)}px`
+                  : '0px'
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div
+                ref={inlineContentRef}
+                contentEditable
+                suppressContentEditableWarning
+                spellCheck={false}
+                role="textbox"
+                aria-multiline="true"
+                aria-label={
+                  inlineEdit.kind === 'node'
+                    ? 'Edit node label'
+                    : inlineEdit.kind === 'edge'
+                      ? 'Edit edge label'
+                      : 'Rename subgraph'
+                }
+                className="canvas-inline-content"
+                style={{
+                  fontFamily: inlineEdit.fontFamily,
+                  fontSize: `${inlineEdit.baseFontSizeSvg * safePanzoomScale(panzoomTransform.scale)}px`,
+                  fontWeight: inlineEdit.fontWeight,
+                  lineHeight:
+                    inlineEdit.baseLineHeight.kind === 'px'
+                      ? `${inlineEdit.baseLineHeight.valueSvg * safePanzoomScale(panzoomTransform.scale)}px`
+                      : inlineEdit.baseLineHeight.value,
+                  color: inlineEdit.color
+                }}
+                onInput={(e) => {
+                  const el = e.currentTarget
+                  const scale = safePanzoomScale(panzoomTransform.scale)
+                  const geom = inlineGeomRef.current
+                  const overflows = geom
+                    ? el.scrollHeight > geom.height + 2 * scale ||
+                      el.scrollWidth > geom.width + 2 * scale
+                    : false
+                  if (overflows !== inlineEdit.overflowing) {
+                    setInlineEdit((prev) => (prev ? { ...prev, overflowing: overflows } : null))
+                  }
+                }}
+                onPaste={(e) => {
+                  e.preventDefault()
+                  const plain = e.clipboardData.getData('text/plain')
+                  if (!plain) return
+                  if (typeof document.execCommand === 'function') {
+                    document.execCommand('insertText', false, plain)
+                  } else {
+                    const sel = window.getSelection()
+                    if (sel && sel.rangeCount > 0) {
+                      const range = sel.getRangeAt(0)
+                      range.deleteContents()
+                      range.insertNode(document.createTextNode(plain))
+                      range.collapse(false)
+                    }
+                  }
+                }}
+                onKeyDown={(e) => {
+                  const mod = e.metaKey || e.ctrlKey
+                  if (
+                    mod &&
+                    !e.altKey &&
+                    ((!e.shiftKey &&
+                      (e.key === '=' || e.key === '-' || e.key === '0' || e.key === '9')) ||
+                      e.key === '+')
+                  ) {
+                    return
+                  }
+                  e.stopPropagation()
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    cancelInlineEdit()
+                    return
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    void commitInlineEdit()
+                    return
+                  }
+                  if (e.key === 'Enter' && e.shiftKey) {
+                    e.preventDefault()
+                    if (typeof document.execCommand === 'function') {
+                      document.execCommand('insertLineBreak')
+                    } else {
+                      const sel = window.getSelection()
+                      if (sel && sel.rangeCount > 0) {
+                        const range = sel.getRangeAt(0)
+                        range.deleteContents()
+                        const br = document.createElement('br')
+                        range.insertNode(br)
+                        range.setStartAfter(br)
+                        range.collapse(true)
+                        sel.removeAllRanges()
+                        sel.addRange(range)
+                      }
+                    }
+                    return
+                  }
+                  if (mod && !inlineEdit.isMarkdown) {
+                    const k = e.key.toLowerCase()
+                    if (k === 'b' || k === 'i' || k === 'u') {
+                      e.preventDefault()
+                      const cmd = k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline'
+                      if (typeof document.execCommand === 'function') {
+                        document.execCommand(cmd)
+                      }
+                    }
+                  }
+                }}
+                onBlur={() => {
+                  void commitInlineEdit()
+                }}
+              />
+            </div>
+          )}
+
+          {/* Contextual floating toolbar */}
+          {toolbarPos &&
+            (selection.nodes.length > 0 ||
+              selection.edges.length > 0 ||
+              (selection.clusters?.length ?? 0) > 0) &&
+            !dragConnect && (
+              <div
+                className="canvas-floating-toolbar panzoom-exclude"
+                role="toolbar"
+                aria-label="Selection actions"
+                style={{ left: toolbarPos.left, top: toolbarPos.top }}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {primaryCluster ? (
+                  <ClusterToolbar
+                    direction={primaryCluster.direction as FlowDirection | undefined}
+                    onRename={() => openClusterInlineEdit(primaryCluster.id)}
+                    onChangeDirection={(direction) => {
+                      void executeOp(
+                        ops.setSubgraphDirection,
+                        { id: primaryCluster.id, direction },
+                        {
+                          nextSelectionFallback: {
+                            nodes: [],
+                            edges: [],
+                            clusters: [primaryCluster.id]
+                          }
+                        }
+                      )
+                    }}
+                    onUngroup={() => {
+                      void executeOp(
+                        ops.ungroupSubgraph,
+                        { id: primaryCluster.id },
+                        { nextSelectionFallback: EMPTY_SELECTION }
+                      )
+                    }}
+                  />
+                ) : selection.nodes.length > 0 ? (
+                  <NodeToolbar
+                    selectedNodeIds={selection.nodes}
+                    currentNodeShape={currentNodeShape}
+                    primaryNodeStyle={primaryNodeStyle}
+                    themeDefaults={nodeThemeDefaults}
+                    subgraphs={model.subgraphs}
+                    openMenu={openMenu as NodeMenuKind}
+                    connectModeActive={connectFromId !== null}
+                    onToggleMenu={(m) => setOpenMenu((prev) => (prev === m ? null : m))}
+                    onCloseMenu={() => setOpenMenu(null)}
+                    onSelectShape={(shape) => {
+                      void executeOpForNodes(ops.setShape, selection.nodes, (id) => ({
+                        id,
+                        shape
+                      }))
+                    }}
+                    onApplyStyle={(props) => {
+                      void executeOpForNodes(ops.setNodeStyle, selection.nodes, (id) => ({
+                        id,
+                        props
+                      }))
+                    }}
+                    onToggleConnectMode={() => {
+                      if (selection.nodes.length === 1) {
+                        setOpenMenu(null)
+                        setConnectFromId((prev) => (prev ? null : selection.nodes[0]))
+                      }
+                    }}
+                    onCreateSubgraph={() => {
+                      void executeOp(
+                        ops.createSubgraph,
+                        { ids: selection.nodes, title: 'Group' },
+                        { nextSelectionFallback: { nodes: selection.nodes, edges: [] } }
+                      )
+                    }}
+                    onMoveToSubgraph={(subgraphId) => {
+                      void executeOp(ops.moveToSubgraph, {
+                        ids: selection.nodes,
+                        subgraphId
+                      })
+                    }}
+                    onDuplicate={() => {
+                      if (selection.nodes.length === 1) {
+                        const nodeId = selection.nodes[0]
+                        void executeOp(ops.duplicateNode, { id: nodeId }, { anchorNodeId: nodeId })
+                      }
+                    }}
+                    onShowInCode={revealSelectionInCode}
+                    onDelete={() => {
+                      void deleteSelected()
+                    }}
+                  />
+                ) : (
+                  <EdgeToolbar
+                    selectedEdgeCount={selection.edges.length}
+                    appearance={primaryEdgeAppearance}
+                    primaryEdgeStyle={primaryEdgeStyle}
+                    edgeCurves={EDGE_CURVES as readonly EdgeCurve[]}
+                    openMenu={openMenu as EdgeMenuKind}
+                    onToggleMenu={(m) => setOpenMenu((prev) => (prev === m ? null : m))}
+                    onCloseMenu={() => setOpenMenu(null)}
+                    onEditLabel={() => {
+                      if (selection.edges.length === 1) {
+                        openEdgeInlineEdit(selection.edges[0])
+                      }
+                    }}
+                    onSetArrow={(head, both) => {
+                      void executeOpForEdges(
+                        ops.setEdgeArrow,
+                        selection.edges,
+                        (index) => ({ index, head, both }),
+                        'setEdgeArrow'
+                      )
+                    }}
+                    onSetLine={(line) => {
+                      void executeOpForEdges(
+                        ops.setEdgeLine,
+                        selection.edges,
+                        (index) => ({ index, line }),
+                        'setEdgeLine'
+                      )
+                    }}
+                    onApplyStyle={(props) => {
+                      void executeOpForEdges(
+                        ops.setEdgeStyle,
+                        selection.edges,
+                        (index) => ({ index, props }),
+                        'setEdgeStyle'
+                      )
+                    }}
+                    onSetAnimation={(mode) => {
+                      void executeOpForEdges(
+                        ops.setEdgeMeta,
+                        selection.edges,
+                        (index) => ({
+                          index,
+                          animate: mode === 'off' ? null : true,
+                          animation: mode === 'off' ? null : mode
+                        }),
+                        'setEdgeMeta'
+                      )
+                    }}
+                    onSetCurve={(curve) => {
+                      void executeOpForEdges(
+                        ops.setEdgeMeta,
+                        selection.edges,
+                        (index) => ({ index, curve }),
+                        'setEdgeMeta'
+                      )
+                    }}
+                    onShowInCode={revealSelectionInCode}
+                    onDelete={() => {
+                      void deleteSelected()
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+          {opError && (
+            <div className="canvas-error-toast panzoom-exclude" role="alert">
+              <span>{opError}</span>
+              <button
+                type="button"
+                className="canvas-error-dismiss"
+                aria-label="Dismiss canvas error"
+                onClick={() => setOpError(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function viewReplaceDoc(
+  view: EditorView,
+  prevText: string,
+  nextText: string,
+  effects?: readonly StateEffect<unknown>[]
+): boolean {
+  return dispatchPatches(view, [{ from: 0, to: prevText.length, insert: nextText }], {
+    expectedDoc: prevText,
+    effects
+  })
+}

@@ -1,0 +1,1372 @@
+// @vitest-environment jsdom
+import { history, undo } from '@codemirror/commands'
+import { EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import { StateEffect } from '@codemirror/state'
+import { buildModel, extractDb, splitStatements, verifyOp } from '../../../core/flow'
+import { applyPatches } from '../../../core/patch'
+import { act as reactAct } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { duplicateNode } from '../../../core/ops/duplicate'
+import { setEdgeArrow, setEdgeLine, setEdgeMeta } from '../../../core/ops/edge-style'
+import { connect, deleteEdge, setEdgeKind, setEdgeLabel } from '../../../core/ops/edge'
+import { renameLabel, setDirection } from '../../../core/ops/node'
+import { moveStatement } from '../../../core/ops/move'
+import { deleteNode } from '../../../core/ops/node-delete'
+import { deleteClassDef, setEdgeStyle, setNodeStyle, upsertClassDef } from '../../../core/ops/style'
+import {
+  createSubgraph,
+  moveToSubgraph,
+  renameSubgraph,
+  setSubgraphDirection,
+  ungroupSubgraph
+} from '../../../core/ops/subgraph'
+import { locate, projectBoxWithPanzoom, type FlowDbLike, type LocateResult } from './adapter'
+import type { CanvasOps } from './opRunner'
+import { positionsExtension, positionsField } from '../components/positionsField'
+import { Overlay } from './Overlay'
+
+// Canvas ops resolve through promise chains (runOp -> verify -> dispatch -> select). A single act()
+// microtask flush can return before they finish under CPU load, so yield one macrotask inside act:
+// it drains every pending promise continuation (no timers are involved in these ops).
+const act = (fn: () => Promise<void>): Promise<void> =>
+  reactAct(async () => {
+    await fn()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 0)
+    await promise
+  })
+
+function mockRect(
+  el: Element,
+  rect: { left: number; top: number; width: number; height: number }
+): void {
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+    x: rect.left,
+    y: rect.top,
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    right: rect.left + rect.width,
+    bottom: rect.top + rect.height,
+    toJSON: () => ({})
+  })
+}
+
+function buildFixture(opts?: {
+  nodeARect?: { left: number; top: number; width: number; height: number }
+}): {
+  container: HTMLDivElement
+  svg: SVGSVGElement
+  located: LocateResult
+} {
+  const container = document.createElement('div')
+  mockRect(container, { left: 0, top: 0, width: 800, height: 600 })
+
+  container.innerHTML = `
+    <svg id="diag-1">
+      <g class="edgePaths">
+        <path data-edge="true" data-id="L_A_B_0" id="diag-1-L_A_B_0" d="M 100 100 L 250 100" />
+      </g>
+      <g class="edgeLabels">
+        <g class="edgeLabel"><g class="label" data-id="L_A_B_0"><foreignObject width="40" height="18"><span xmlns="http://www.w3.org/1999/xhtml">go</span></foreignObject></g></g>
+      </g>
+      <g class="nodes">
+        <g class="node default" id="diag-1-flowchart-A-0"><rect /></g>
+        <g class="node default" id="diag-1-flowchart-B-1"><rect /></g>
+      </g>
+    </svg>
+  `
+  const svg = container.querySelector('svg')!
+  const nodeA = svg.querySelector('#diag-1-flowchart-A-0')!
+  const nodeB = svg.querySelector('#diag-1-flowchart-B-1')!
+  const edgePath = svg.querySelector('#diag-1-L_A_B_0')!
+  const edgeLabel = svg.querySelector('.edgeLabel')!
+
+  mockRect(nodeA, opts?.nodeARect ?? { left: 100, top: 120, width: 100, height: 44 })
+  mockRect(nodeB, { left: 300, top: 120, width: 100, height: 44 })
+  mockRect(edgePath, { left: 200, top: 138, width: 100, height: 8 })
+  mockRect(edgeLabel, { left: 230, top: 126, width: 40, height: 18 })
+
+  const db: FlowDbLike = {
+    getVertices: () =>
+      new Map([
+        ['A', { id: 'A', domId: 'flowchart-A-0', text: 'Alpha' }],
+        ['B', { id: 'B', domId: 'flowchart-B-1', text: 'Beta' }]
+      ]),
+    getEdges: () => [{ id: 'L_A_B_0', start: 'A', end: 'B', text: 'go' }],
+    getSubGraphs: () => []
+  }
+
+  return { container, svg, located: locate(svg, db, 'diag-1') }
+}
+
+function makeStubOps(): CanvasOps {
+  return {
+    renameLabel: vi.fn((ctx, { id, label }) => {
+      const idx = ctx.text.indexOf('Alpha')
+      if (id === 'A' && idx >= 0) {
+        return {
+          ok: true as const,
+          patches: [{ from: idx, to: idx + 5, insert: label }],
+          expectation: { labelChanges: { A: label } }
+        }
+      }
+      return { ok: false as const, reason: 'stub rename failed' }
+    }),
+    addNode: vi.fn((ctx, { after }) => ({
+      ok: true as const,
+      patches: [
+        {
+          from: ctx.text.length,
+          to: ctx.text.length,
+          insert: after ? `\n  ${after} --> N1[New node]` : `\n  N1[New node]`
+        }
+      ],
+      expectation: { addedNodes: ['N1'] },
+      selection: { nodes: ['N1'] }
+    })),
+    deleteNode,
+    duplicateNode,
+    setEdgeArrow,
+    setEdgeLine,
+    setEdgeMeta,
+    connect,
+    deleteEdge,
+    setEdgeKind,
+    setEdgeLabel,
+    setShape: vi.fn((_ctx, { id, shape }) => ({
+      ok: true as const,
+      patches: [],
+      expectation: { shapeChanges: { [id]: shape } }
+    })),
+    setDirection: vi.fn(() => ({
+      ok: true as const,
+      patches: [],
+      expectation: {}
+    })),
+    assignClass: vi.fn(() => ({
+      ok: true as const,
+      patches: [],
+      expectation: {}
+    })),
+    upsertClassDef,
+    deleteClassDef,
+    setNodeStyle,
+    setEdgeStyle,
+    createSubgraph,
+    renameSubgraph,
+    moveToSubgraph,
+    setSubgraphDirection,
+    ungroupSubgraph,
+    moveStatement
+  }
+}
+
+describe('Overlay.tsx', () => {
+  let root: Root | null = null
+  let mountHost: HTMLDivElement | null = null
+  let editorView: EditorView | null = null
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount()
+      })
+      root = null
+    }
+    mountHost?.remove()
+    mountHost = null
+    editorView?.destroy()
+    editorView = null
+  })
+
+  const sampleText = [
+    'flowchart LR',
+    '  A[Alpha] -->|go| B[Beta]',
+    '  classDef warn fill:#fff3cd,stroke:#d97706'
+  ].join('\n')
+
+  function setupOverlay(custom?: {
+    readOnlyReason?: string | null
+    onPanBy?: (dx: number, dy: number) => void
+  }): {
+    container: HTMLDivElement
+    svg: SVGSVGElement
+    located: LocateResult
+    ops: CanvasOps
+    view: EditorView
+    rerender: (nextProps: Partial<Parameters<typeof Overlay>[0]>) => Promise<void>
+  } {
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+    const { container, svg, located } = buildFixture()
+    const ops = makeStubOps()
+
+    const cmHost = document.createElement('div')
+    document.body.appendChild(cmHost)
+    const view = new EditorView({
+      state: EditorState.create({ doc: sampleText, extensions: [history()] }),
+      parent: cmHost
+    })
+    editorView = view
+
+    mountHost = document.createElement('div')
+    document.body.appendChild(mountHost)
+    document.body.appendChild(container)
+    root = createRoot(mountHost)
+
+    let currentProps: Parameters<typeof Overlay>[0] = {
+      text: sampleText,
+      svgRoot: svg,
+      containerEl: container,
+      located,
+      panzoomTransform: { x: 0, y: 0, scale: 1 },
+      ops,
+      editorView: view,
+      verify: async () => ({
+        ok: true,
+        diffs: [],
+        beforeDb: {} as never,
+        afterDb: {} as never
+      }),
+      readOnlyReason: custom?.readOnlyReason ?? null,
+      onPanBy: custom?.onPanBy
+    }
+
+    const renderWith = async (next: Partial<Parameters<typeof Overlay>[0]> = {}): Promise<void> => {
+      currentProps = { ...currentProps, ...next }
+      await act(async () => {
+        root!.render(<Overlay {...currentProps} />)
+      })
+    }
+
+    return {
+      container,
+      svg,
+      located,
+      ops,
+      view,
+      rerender: renderWith
+    }
+  }
+
+  it('toggles edit mode, enforces readOnlyReason, supports click / Shift+Click / Esc selection', async () => {
+    const { rerender } = setupOverlay()
+    await rerender({})
+
+    const overlay = mountHost!.querySelector('[data-testid="canvas-overlay"]')!
+    expect(overlay.classList.contains('is-edit-mode')).toBe(false)
+    expect(mountHost!.querySelectorAll('[data-node-id]')).toHaveLength(0)
+
+    // Enter edit mode
+    const toggleBtn = mountHost!.querySelector(
+      'button[aria-label="Enter edit mode"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      toggleBtn.click()
+    })
+
+    expect(overlay.classList.contains('is-edit-mode')).toBe(true)
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    const nodeB = mountHost!.querySelector('[data-node-id="B"]') as HTMLElement
+    expect(nodeA).toBeTruthy()
+    expect(nodeB).toBeTruthy()
+
+    // Click selects A and shows floating toolbar + 4 handles + '+' button
+    await act(async () => {
+      nodeA.click()
+    })
+    expect(nodeA.classList.contains('is-selected')).toBe(true)
+    expect(mountHost!.querySelector('[role="toolbar"]')).toBeTruthy()
+    expect(mountHost!.querySelectorAll('.canvas-handle')).toHaveLength(4)
+    expect(mountHost!.querySelector('button[aria-label="Add node after A"]')).toBeTruthy()
+
+    // Shift+Click selects B as well (multi-select hides single-node handles)
+    await act(async () => {
+      nodeB.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    })
+    expect(nodeA.classList.contains('is-selected')).toBe(true)
+    expect(nodeB.classList.contains('is-selected')).toBe(true)
+    expect(mountHost!.querySelectorAll('.canvas-handle')).toHaveLength(0)
+
+    // Esc deselects
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(nodeA.classList.contains('is-selected')).toBe(false)
+    expect(nodeB.classList.contains('is-selected')).toBe(false)
+
+    // readOnlyReason locks edit mode
+    await rerender({ readOnlyReason: 'Model mismatch' })
+    const lockedBtn = mountHost!.querySelector('.canvas-mode-pill') as HTMLButtonElement
+    expect(lockedBtn.disabled).toBe(true)
+    expect(overlay.classList.contains('is-edit-mode')).toBe(false)
+  })
+
+  it('supports WYSIWYG in-box label edit (dblclick/Enter commit, Esc cancel, rich HTML, Shift+Enter, unchanged no-op)', async () => {
+    const { ops, view, rerender } = setupOverlay()
+    await rerender({ editMode: true })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+
+    const editor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    expect(editor).toBeTruthy()
+    expect(editor.textContent).toBe('Alpha')
+
+    // Esc cancels without mutating CodeMirror
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')).toBeNull()
+    expect(view.state.doc.toString()).toContain('A[Alpha]')
+
+    // Reopen with Enter, leave unchanged, commit -> no-op (renameLabel not called)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    const editorUnchanged = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    await act(async () => {
+      editorUnchanged.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(ops.renameLabel).not.toHaveBeenCalled()
+
+    // Reopen, set rich HTML with <b> and <br/>, commit
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    const editor2 = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    expect(editor2).toBeTruthy()
+
+    await act(async () => {
+      editor2.innerHTML = '<b>Start</b><br>Node'
+      editor2.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editor2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+
+    expect(ops.renameLabel).toHaveBeenCalledWith(expect.anything(), {
+      id: 'A',
+      label: '<b>Start</b><br/>Node'
+    })
+  })
+
+  it('commits the inline label editor on an outside pointerdown and ignores pointerdown inside it', async () => {
+    const { ops, rerender } = setupOverlay()
+    await rerender({ editMode: true })
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const editor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    await act(async () => {
+      editor.innerHTML = 'Typed'
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editor.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+    expect(ops.renameLabel).not.toHaveBeenCalled()
+    await act(async () => {
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    })
+    expect(ops.renameLabel).toHaveBeenCalledWith(expect.anything(), { id: 'A', label: 'Typed' })
+    expect(mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')).toBeNull()
+  })
+
+  it('shows a flow-direction "+" (4 in Manual) and a shape sidebar that adds shaped nodes in Edit mode', async () => {
+    const { ops, rerender } = setupOverlay()
+    expect(mountHost!.querySelector('[data-testid="shape-sidebar"]')).toBeNull()
+    await rerender({ editMode: true })
+    expect(mountHost!.querySelector('[data-testid="shape-sidebar"]')).toBeTruthy()
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+    // Auto layout: a single '+' on the flow-out side (sampleText is LR → right).
+    const addSides = (): string[] =>
+      Array.from(mountHost!.querySelectorAll('.canvas-add-btn')).map(
+        (el) => (el as HTMLElement).dataset.addSide ?? ''
+      )
+    expect(addSides()).toEqual(['right'])
+    expect(mountHost!.querySelectorAll('.canvas-handle')).toHaveLength(4)
+    await rerender({ text: sampleText.replace('LR', 'TD') })
+    expect(addSides()).toEqual(['bottom'])
+    await rerender({ text: sampleText.replace('LR', 'BT') })
+    expect(addSides()).toEqual(['top'])
+    await rerender({ text: sampleText.replace('LR', 'RL') })
+    expect(addSides()).toEqual(['left'])
+    // Manual layout keeps all four sides.
+    await rerender({ text: sampleText, layoutMode: 'manual' })
+    expect(addSides().sort()).toEqual(['bottom', 'left', 'right', 'top'])
+    await rerender({ layoutMode: 'auto' })
+
+    const moreBtn = mountHost!.querySelector('[data-testid="shape-more"]') as HTMLButtonElement
+    await act(async () => {
+      moreBtn.click()
+    })
+    const docItem = mountHost!.querySelector(
+      '[data-testid="shape-flyout"] button[aria-label="Document"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      docItem.click()
+    })
+    expect(ops.addNode).toHaveBeenCalledWith(expect.anything(), { shape: 'doc' })
+  })
+
+  it('Manual: changing the direction lays nodes out for the NEW text and undoes with the edit in one step', async () => {
+    const { ops, view, rerender } = setupOverlay()
+    ops.setDirection = setDirection
+    view.setState(
+      EditorState.create({
+        doc: sampleText,
+        extensions: [history(), positionsExtension({ A: { x: 1, y: 1 }, B: { x: 9, y: 1 } })]
+      })
+    )
+    const laidOut = { A: { x: 40, y: 40 }, B: { x: 40, y: 200 } }
+    const layoutForText = vi.fn<(c: string) => Promise<typeof laidOut>>(async () => laidOut)
+    await rerender({
+      editMode: true,
+      layoutMode: 'manual',
+      manualPositions: { A: { x: 1, y: 1 }, B: { x: 9, y: 1 } },
+      layoutForText
+    })
+    const select = mountHost!.querySelector('.canvas-direction-select') as HTMLSelectElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'TD')
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(layoutForText).toHaveBeenCalledTimes(1)
+    expect(layoutForText.mock.calls[0][0]).toMatch(/^flowchart TD/)
+    expect(view.state.doc.toString()).toMatch(/^flowchart TD/)
+    expect(view.state.field(positionsField)).toEqual(laidOut)
+    undo(view)
+    expect(view.state.doc.toString()).toMatch(/^flowchart LR/)
+    expect(view.state.field(positionsField)).toEqual({ A: { x: 1, y: 1 }, B: { x: 9, y: 1 } })
+  })
+
+  it('supports shape picker, + addNode, drag-to-connect, edge toolbar, and Backspace delete', async () => {
+    const { ops, view, rerender } = setupOverlay()
+    await rerender({ editMode: true })
+
+    // Select A
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+
+    // Alt+ArrowUp/Down triggers moveStatement
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true })
+      )
+    })
+    expect(view.state.doc.toString()).toContain('A[Alpha]')
+    // Open Shape picker and select Diamond
+    const shapeBtn = mountHost!.querySelector(
+      'button[aria-label="Change node shape"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      shapeBtn.click()
+    })
+    const diamondItem = mountHost!.querySelector(
+      'button[aria-label="Diamond"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      diamondItem.click()
+    })
+    expect(ops.setShape).toHaveBeenCalledWith(expect.anything(), { id: 'A', shape: 'diam' })
+
+    // Click '+' button to addNode after A
+    const addBtn = mountHost!.querySelector(
+      'button[aria-label="Add node after A"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      addBtn.click()
+    })
+    expect(ops.addNode).toHaveBeenCalledWith(expect.anything(), { after: 'A' })
+
+    // Re-select A and drag from right handle onto B (center at 350, 142)
+    await act(async () => {
+      nodeA.click()
+    })
+    // '+' leaves a pending auto-edit that fires on the next single selection (setTimeout 0 in an
+    // effect); wait for that real editor to open, then close it so the connect handles show.
+    const autoEditSel = '[role="textbox"][aria-label="Edit node label"]'
+    await vi.waitFor(
+      async () => {
+        await act(async () => {}) // flush the effect timer's state update
+        expect(mountHost!.querySelector(autoEditSel)).toBeTruthy()
+      },
+      { timeout: 5000 }
+    )
+    await act(async () => {
+      mountHost!
+        .querySelector(autoEditSel)!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    const rightHandle = mountHost!.querySelector('[data-handle-side="right"]') as HTMLButtonElement
+    await act(async () => {
+      rightHandle.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 142 })
+      )
+    })
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, clientX: 350, clientY: 142 })
+      )
+    })
+    expect(mountHost!.querySelector('.canvas-connect-preview')).toBeTruthy()
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, clientX: 350, clientY: 142 })
+      )
+    })
+    expect(view.state.doc.toString()).toContain('A --> B')
+
+    // Select edge 0 and change line style to Dotted
+    const edgeHit = mountHost!.querySelector('.canvas-edge-hit') as SVGPathElement
+    await act(async () => {
+      edgeHit.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    const lineBtn = mountHost!.querySelector(
+      'button[aria-label="Change line style"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      lineBtn.click()
+    })
+    const dottedLine = mountHost!.querySelector(
+      'button[aria-label="Line style: Dotted"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      dottedLine.click()
+    })
+    expect(view.state.doc.toString()).toContain('A[Alpha] -.->|go| B[Beta]')
+    // Backspace deletes the selected edge
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+    })
+    expect(view.state.doc.toString()).not.toContain('-.->|go|')
+  })
+
+  it('anchors viewport pan when an anchored node shifts position after op re-render', async () => {
+    const onPanBy = vi.fn()
+    const { rerender } = setupOverlay({ onPanBy })
+    await rerender({ editMode: true, panzoomTransform: { x: 0, y: 0, scale: 2 } })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+
+    // Trigger addNode (which anchors on 'A', previously centered at (150, 142))
+    const addBtn = mountHost!.querySelector(
+      'button[aria-label="Add node after A"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      addBtn.click()
+    })
+
+    // Simulate new Mermaid render where node A shifted right by +40px and down by +20px
+    const nextFixture = buildFixture({ nodeARect: { left: 140, top: 140, width: 100, height: 44 } })
+    document.body.appendChild(nextFixture.container)
+
+    await rerender({
+      svgRoot: nextFixture.svg,
+      containerEl: nextFixture.container,
+      located: nextFixture.located,
+      panzoomTransform: { x: 0, y: 0, scale: 2 }
+    })
+
+    // At scale=2, screen shift (+40, +20) requires pan delta (-20, -10)
+    expect(onPanBy).toHaveBeenCalledWith(-20, -10)
+    nextFixture.container.remove()
+  })
+
+  it('supports node fill/border/text style, multi-select style, connect mode, duplicate, show-in-code, and subgraph', async () => {
+    const onRevealInCode = vi.fn()
+    const { view, rerender } = setupOverlay()
+    await rerender({
+      editMode: true,
+      onRevealInCode,
+      leadingControls: <span data-testid="leading-ctrl">Layout</span>
+    })
+
+    // leadingControls rendered first in .canvas-mode-bar
+    const modeBar = mountHost!.querySelector('.canvas-mode-bar')!
+    expect(modeBar.firstElementChild?.getAttribute('data-testid')).toBe('leading-ctrl')
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    const nodeB = mountHost!.querySelector('[data-node-id="B"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+
+    // Fill color popover
+    const fillBtn = mountHost!.querySelector('button[aria-label="Fill color"]') as HTMLButtonElement
+    await act(async () => {
+      fillBtn.click()
+    })
+    const fillSwatch = mountHost!.querySelector(
+      'button[aria-label="Fill color Light blue"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      fillSwatch.click()
+    })
+    expect(view.state.doc.toString()).toContain('style A fill:#c2e5ff')
+
+    // Border popover: Dashed tab -> stroke + dasharray, then a swatch keeps the dashed mode
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    const borderBtn = mountHost!.querySelector(
+      'button[aria-label="Border style"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      borderBtn.click()
+    })
+    const dashedTab = Array.from(mountHost!.querySelectorAll<HTMLButtonElement>('.tbc-tab')).find(
+      (b) => b.textContent === 'Dashed'
+    )!
+    await act(async () => {
+      dashedTab.click()
+    })
+    expect(view.state.doc.toString()).toContain('stroke-dasharray:5 5')
+
+    // Multi-select style applies to every selected node
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    await act(async () => {
+      nodeB.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+    })
+    const textBtn = mountHost!.querySelector('button[aria-label="Text color"]') as HTMLButtonElement
+    await act(async () => {
+      textBtn.click()
+    })
+    const textSwatch = mountHost!.querySelector(
+      'button[aria-label="Text color Red"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      textSwatch.click()
+    })
+    expect(view.state.doc.toString()).toContain('style A ')
+    expect(view.state.doc.toString()).toContain('style B ')
+
+    // Show in code callback
+    const showInCodeBtn = mountHost!.querySelector(
+      'button[aria-label="Show in code"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      showInCodeBtn.click()
+    })
+    expect(onRevealInCode).toHaveBeenCalled()
+    expect(onRevealInCode.mock.calls[0][0].length).toBeGreaterThan(0)
+
+    // Single select A: Duplicate node
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    await act(async () => {
+      nodeA.click()
+    })
+    const dupBtn = mountHost!.querySelector(
+      'button[aria-label="Duplicate node"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      dupBtn.click()
+    })
+    expect(view.state.doc.toString()).toContain('N1[Alpha]')
+
+    // Connect mode via toolbar button
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    await act(async () => {
+      nodeA.click()
+    })
+    const connectBtn = mountHost!.querySelector(
+      'button[aria-label="Add connection"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      connectBtn.click()
+    })
+    expect(mountHost!.querySelector('.canvas-connect-hint')?.textContent).toContain(
+      'Click a node to connect'
+    )
+    await act(async () => {
+      nodeB.click()
+    })
+    expect(mountHost!.querySelector('.canvas-connect-hint')).toBeNull()
+    expect(view.state.doc.toString()).toContain('A --> B')
+
+    // Subgraph grouping
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    await act(async () => {
+      nodeA.click()
+    })
+    const sgMenuBtn = mountHost!.querySelector(
+      'button[aria-label="Move selected nodes to subgraph"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      sgMenuBtn.click()
+    })
+    const groupBtn = mountHost!.querySelector(
+      'button[aria-label="Group into Subgraph"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      groupBtn.click()
+    })
+    expect(view.state.doc.toString()).toContain('subgraph ')
+  })
+
+  it('supports edge arrow, animation, curve, and canvas keyboard shortcuts (Mod+D, Tab, Mod+G, Mod+A, nudge)', async () => {
+    const onCommitNodeDrag = vi.fn()
+    const { ops, view, rerender } = setupOverlay()
+    await rerender({
+      editMode: true,
+      layoutMode: 'manual',
+      manualPositions: { A: { x: 100, y: 120 }, B: { x: 300, y: 120 } },
+      onCommitNodeDrag
+    })
+
+    // Select edge 0 and test arrow, animation, curve
+    const edgeHit = mountHost!.querySelector('.canvas-edge-hit') as SVGPathElement
+    await act(async () => {
+      edgeHit.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    const arrowBtn = mountHost!.querySelector(
+      'button[aria-label="Change arrow type"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      arrowBtn.click()
+    })
+    const circleHead = mountHost!.querySelector(
+      'button[aria-label="Arrow head: Circle"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      circleHead.click()
+    })
+    expect(view.state.doc.toString()).toContain('--o')
+
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    const animBtn = mountHost!.querySelector(
+      'button[aria-label="Edge animation"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      animBtn.click()
+    })
+    const fastBtn = mountHost!.querySelector(
+      'button[aria-label="Animation: fast"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      fastBtn.click()
+    })
+    expect(view.state.doc.toString()).toContain('animate: true')
+    expect(view.state.doc.toString()).toContain('animation: fast')
+
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    const curveBtn = mountHost!.querySelector(
+      'button[aria-label="Edge curve"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      curveBtn.click()
+    })
+    const linearBtn = mountHost!.querySelector(
+      'button[aria-label="Curve: Linear"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      linearBtn.click()
+    })
+    expect(view.state.doc.toString()).toContain('curve: linear')
+
+    // Select node A and test shortcuts
+    await rerender({ text: view.state.doc.toString(), editMode: true })
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+
+    // Nudge in manual layout
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true })
+      )
+    })
+    expect(onCommitNodeDrag).toHaveBeenCalledWith('A', { x: 110, y: 120 })
+
+    // Tab adds connected node
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(ops.addNode).toHaveBeenCalledWith(expect.anything(), { after: 'A' })
+
+    // Mod+D duplicates node
+    await act(async () => {
+      nodeA.click()
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true }))
+    })
+    expect(view.state.doc.toString()).toMatch(/N\d+\[Alpha\]/)
+
+    // Mod+A selects all, Mod+G groups
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true }))
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', metaKey: true, bubbles: true }))
+    })
+    expect(view.state.doc.toString()).toContain('subgraph ')
+  })
+
+  it('escapes quotes in rich labels via real renameLabel and auto-opens editor after + addNode', async () => {
+    const { ops, view, rerender } = setupOverlay()
+    const realOps: CanvasOps = { ...ops, renameLabel }
+    await rerender({ editMode: true, ops: realOps })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const editor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    await act(async () => {
+      editor.innerHTML = 'Say "Hi"'
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(view.state.doc.toString()).toContain('&quot;Hi&quot;')
+
+    // '+' button adds N1 and auto-opens in-box editor once N1 is located
+    await rerender({ text: view.state.doc.toString(), editMode: true, ops: realOps })
+    await act(async () => {
+      nodeA.click()
+    })
+    const addBtn = mountHost!.querySelector(
+      'button[aria-label="Add node after A"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      addBtn.click()
+    })
+    const nextContainer = document.createElement('div')
+    mockRect(nextContainer, { left: 0, top: 0, width: 800, height: 600 })
+    nextContainer.innerHTML = `
+      <svg id="diag-2">
+        <g class="nodes">
+          <g class="node default" id="diag-2-flowchart-A-0"><rect /></g>
+          <g class="node default" id="diag-2-flowchart-B-1"><rect /></g>
+          <g class="node default" id="diag-2-flowchart-N1-2"><rect /></g>
+        </g>
+      </svg>
+    `
+    const nextSvg = nextContainer.querySelector('svg')!
+    mockRect(nextSvg.querySelector('#diag-2-flowchart-A-0')!, {
+      left: 100,
+      top: 120,
+      width: 100,
+      height: 44
+    })
+    mockRect(nextSvg.querySelector('#diag-2-flowchart-B-1')!, {
+      left: 300,
+      top: 120,
+      width: 100,
+      height: 44
+    })
+    mockRect(nextSvg.querySelector('#diag-2-flowchart-N1-2')!, {
+      left: 100,
+      top: 220,
+      width: 100,
+      height: 44
+    })
+    const nextDb: FlowDbLike = {
+      getVertices: () =>
+        new Map([
+          ['A', { id: 'A', domId: 'flowchart-A-0', text: 'Say &quot;Hi&quot;' }],
+          ['B', { id: 'B', domId: 'flowchart-B-1', text: 'Beta' }],
+          ['N1', { id: 'N1', domId: 'flowchart-N1-2', text: 'New node' }]
+        ]),
+      getEdges: () => [],
+      getSubGraphs: () => []
+    }
+    document.body.appendChild(nextContainer)
+    await rerender({
+      text: view.state.doc.toString(),
+      svgRoot: nextSvg,
+      containerEl: nextContainer,
+      located: locate(nextSvg, nextDb, 'diag-2'),
+      editMode: true,
+      ops: realOps
+    })
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      setTimeout(resolve, 10)
+      await promise
+    })
+    expect(mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')).toBeTruthy()
+    nextContainer.remove()
+  })
+
+  it('aborts dispatch when document is edited while verify gate is pending (MUST-FIX #2)', async () => {
+    const gate = Promise.withResolvers<{
+      ok: true
+      diffs: never[]
+      beforeDb: never
+      afterDb: never
+    }>()
+    const { view, rerender } = setupOverlay()
+    await rerender({
+      editMode: true,
+      verify: () => gate.promise
+    })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', metaKey: true, bubbles: true }))
+    })
+
+    // User edits document while gate is still pending
+    view.dispatch({ changes: { from: 0, to: 0, insert: '%% user edit\n' } })
+
+    await act(async () => {
+      gate.resolve({ ok: true, diffs: [], beforeDb: {} as never, afterDb: {} as never })
+      await Promise.resolve()
+    })
+
+    expect(view.state.doc.toString()).toContain('%% user edit')
+    expect(view.state.doc.toString()).not.toContain('N1[Alpha]')
+    expect(mountHost!.querySelector('.canvas-error-toast')?.textContent).toContain(
+      'Document changed, try again'
+    )
+  })
+
+  it('preserves unsupported HTML tags in raw mode, escapes/decodes < > &, ignores IME Enter/Esc, and keeps editor open on failure (MUST-FIX #3)', async () => {
+    const rawText = 'flowchart LR\n  A["<span>Alpha</span> <sub>2</sub>"] --> B[Beta]\n'
+    const { ops, view, rerender } = setupOverlay()
+    const realOps: CanvasOps = { ...ops, renameLabel }
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: rawText } })
+    await rerender({ text: rawText, editMode: true, ops: realOps })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const editor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    expect(editor.textContent).toContain('<span>Alpha</span>')
+
+    // IME composing Enter/Esc must be ignored
+    await act(async () => {
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })
+      )
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true })
+      )
+    })
+    expect(mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')).toBeTruthy()
+
+    // Cancel via real Escape, then test < > & escaping with real verifyOp
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    const plainText = 'flowchart LR\n  A[Alpha] --> B[Beta]\n'
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: plainText } })
+    await rerender({ text: plainText, editMode: true, ops: realOps, verify: verifyOp })
+
+    await act(async () => {
+      nodeA.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const editor2 = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    await act(async () => {
+      editor2.textContent = 'List<String> & Map'
+      editor2.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editor2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await vi.waitFor(
+        () => expect(view.state.doc.toString()).toContain('List&lt;String&gt; &amp; Map'),
+        { timeout: 5000 }
+      )
+    })
+    expect(view.state.doc.toString()).toContain('List&lt;String&gt; &amp; Map')
+
+    // Gate rejection keeps editor open with draft and shows error toast
+    await rerender({
+      text: view.state.doc.toString(),
+      editMode: true,
+      ops: realOps,
+      verify: async () => ({
+        ok: false,
+        diffs: [{ kind: 'label_mismatch', detail: 'gate rejected' }] as never,
+        beforeDb: {} as never,
+        afterDb: {} as never
+      })
+    })
+    await act(async () => {
+      nodeA.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const editor3 = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    await act(async () => {
+      editor3.textContent = 'Will Fail'
+      editor3.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      editor3.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')).toBeTruthy()
+    expect(mountHost!.querySelector('.canvas-error-toast')?.textContent).toContain('gate rejected')
+  })
+
+  it('gates canvas shortcuts by focus/dialog, supports E toggle, opEffects single-undo, and multi-edge ops', async () => {
+    const testEffect = StateEffect.define<string[]>()
+    const opEffects = vi.fn(({ deletedNodeIds }: { deletedNodeIds: string[] }) => [
+      testEffect.of(deletedNodeIds)
+    ])
+    const onEditModeChange = vi.fn()
+    const { rerender } = setupOverlay()
+    await rerender({ editMode: false, onEditModeChange, opEffects })
+
+    // 'E' toggles edit mode when focus is on document.body
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }))
+    })
+    expect(onEditModeChange).toHaveBeenCalledWith(true)
+
+    // External button focus blocks canvas shortcuts
+    const sidebarBtn = document.createElement('button')
+    document.body.appendChild(sidebarBtn)
+    sidebarBtn.focus()
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }))
+    })
+    expect(onEditModeChange).toHaveBeenCalledTimes(1)
+    sidebarBtn.remove()
+
+    // Open dialog blocks canvas shortcuts
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    document.body.appendChild(dialog)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }))
+    })
+    expect(onEditModeChange).toHaveBeenCalledTimes(1)
+    dialog.remove()
+
+    // opEffects called on deleteNode
+    await rerender({ editMode: true, onEditModeChange, opEffects })
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+    })
+    expect(opEffects).toHaveBeenCalledWith({
+      opName: 'deleteNode',
+      deletedNodeIds: ['A'],
+      renamedNodeIds: {}
+    })
+  })
+
+  it('verifies duplicateNode with @{...} + class statement parses in mermaid@12.3.0 and documents ::: after @{...} parse error', async () => {
+    const invalidSrc =
+      'flowchart LR\n  A@{ shape: diamond, label: "Check" }:::warn\n  classDef warn fill:#fff3cd\n'
+    await expect(extractDb(invalidSrc)).rejects.toThrow(/STYLE_SEPARATOR/)
+
+    const src =
+      'flowchart LR\n  A@{ shape: diamond, label: "Check" }\n  class A warn\n  classDef warn fill:#fff3cd\n'
+    const stmts = splitStatements(src)
+    const res = duplicateNode(
+      { text: src, statements: stmts, model: buildModel(stmts) },
+      { id: 'A' }
+    )
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    const next = applyPatches(src, res.patches)
+    expect(next).toContain('class N1 warn')
+    const db = await extractDb(next)
+    expect(db.vertices.has('N1')).toBe(true)
+    const check = await verifyOp(src, next, res.expectation)
+    expect(check.ok).toBe(true)
+  })
+
+  it('keeps inline node, edge, and cluster editors aligned and scaled across panzoomTransform changes and element disappearance', async () => {
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+    const viewport = { width: 800, height: 600 }
+    const localNodeA = { x: 100, y: 120, width: 100, height: 44, cx: 150, cy: 142 }
+    const localNodeLabelA = { x: 112, y: 130, width: 76, height: 24, cx: 150, cy: 142 }
+    const localEdgeLabel = { x: 220, y: 120, width: 56, height: 20, cx: 248, cy: 130 }
+    const localCluster = { x: 80, y: 80, width: 220, height: 140, cx: 190, cy: 150 }
+    const localClusterLabel = { x: 130, y: 84, width: 120, height: 24, cx: 190, cy: 96 }
+
+    const container = document.createElement('div')
+    mockRect(container, { left: 0, top: 0, width: viewport.width, height: viewport.height })
+    container.innerHTML = `
+      <svg id="diag-zoom">
+        <g class="clusters">
+          <g class="cluster" id="diag-zoom-sg1">
+            <rect />
+            <g class="cluster-label"><foreignObject width="120" height="24"><span class="nodeLabel" style="font-size: 16px; line-height: 24px">Group</span></foreignObject></g>
+          </g>
+        </g>
+        <g class="edgePaths">
+          <path data-edge="true" data-id="L_A_B_0" id="diag-zoom-L_A_B_0" d="M 100 100 L 250 100" />
+        </g>
+        <g class="edgeLabels">
+          <g class="edgeLabel"><g class="label" data-id="L_A_B_0"><foreignObject width="56" height="20"><span class="edgeLabel" style="font-size: 14px; line-height: 20px">go</span></foreignObject></g></g>
+        </g>
+        <g class="nodes">
+          <g class="node default" id="diag-zoom-flowchart-A-0">
+            <rect />
+            <g class="label"><foreignObject width="76" height="24"><span class="nodeLabel" style="font-size: 16px; line-height: 24px">Alpha</span></foreignObject></g>
+          </g>
+          <g class="node default" id="diag-zoom-flowchart-B-1"><rect /></g>
+        </g>
+      </svg>
+    `
+    const svg = container.querySelector('svg')!
+    const nodeAEl = svg.querySelector('#diag-zoom-flowchart-A-0')!
+    const nodeALabelEl = nodeAEl.querySelector('.label')!
+    const nodeBEl = svg.querySelector('#diag-zoom-flowchart-B-1')!
+    const edgePathEl = svg.querySelector('#diag-zoom-L_A_B_0')!
+    const edgeLabelEl = svg.querySelector('.edgeLabel')!
+    const clusterEl = svg.querySelector('#diag-zoom-sg1')!
+    const clusterLabelEl = clusterEl.querySelector('.cluster-label')!
+
+    const applyTransformMocks = (t: { x: number; y: number; scale: number }): void => {
+      const pNodeA = projectBoxWithPanzoom(localNodeA, viewport, t)
+      const pNodeALabel = projectBoxWithPanzoom(localNodeLabelA, viewport, t)
+      const pEdgeLabel = projectBoxWithPanzoom(localEdgeLabel, viewport, t)
+      const pCluster = projectBoxWithPanzoom(localCluster, viewport, t)
+      const pClusterLabel = projectBoxWithPanzoom(localClusterLabel, viewport, t)
+      mockRect(nodeAEl, {
+        left: pNodeA.x,
+        top: pNodeA.y,
+        width: pNodeA.width,
+        height: pNodeA.height
+      })
+      mockRect(nodeALabelEl, {
+        left: pNodeALabel.x,
+        top: pNodeALabel.y,
+        width: pNodeALabel.width,
+        height: pNodeALabel.height
+      })
+      mockRect(nodeBEl, { left: 300, top: 120, width: 100, height: 44 })
+      mockRect(edgePathEl, { left: 200, top: 138, width: 100, height: 8 })
+      mockRect(edgeLabelEl, {
+        left: pEdgeLabel.x,
+        top: pEdgeLabel.y,
+        width: pEdgeLabel.width,
+        height: pEdgeLabel.height
+      })
+      mockRect(clusterEl, {
+        left: pCluster.x,
+        top: pCluster.y,
+        width: pCluster.width,
+        height: pCluster.height
+      })
+      mockRect(clusterLabelEl, {
+        left: pClusterLabel.x,
+        top: pClusterLabel.y,
+        width: pClusterLabel.width,
+        height: pClusterLabel.height
+      })
+    }
+
+    const t1 = { x: 0, y: 0, scale: 2 }
+    applyTransformMocks(t1)
+
+    const db: FlowDbLike = {
+      getVertices: () =>
+        new Map([
+          ['A', { id: 'A', domId: 'flowchart-A-0', text: 'Alpha' }],
+          ['B', { id: 'B', domId: 'flowchart-B-1', text: 'Beta' }]
+        ]),
+      getEdges: () => [{ id: 'L_A_B_0', start: 'A', end: 'B', text: 'go' }],
+      getSubGraphs: () => [{ id: 'sg1', title: 'Group', nodes: ['A'] }]
+    }
+    const located = locate(svg, db, 'diag-zoom')
+    const zoomText = 'flowchart LR\n  subgraph sg1 [Group]\n    A[Alpha] -->|go| B[Beta]\n  end\n'
+
+    const cmHost = document.createElement('div')
+    document.body.appendChild(cmHost)
+    const view = new EditorView({
+      state: EditorState.create({ doc: zoomText, extensions: [history()] }),
+      parent: cmHost
+    })
+    editorView = view
+
+    mountHost = document.createElement('div')
+    document.body.appendChild(mountHost)
+    document.body.appendChild(container)
+    root = createRoot(mountHost)
+
+    let currentProps: Parameters<typeof Overlay>[0] = {
+      text: zoomText,
+      svgRoot: svg,
+      containerEl: container,
+      located,
+      panzoomTransform: t1,
+      ops: makeStubOps(),
+      editorView: view,
+      editMode: true,
+      verify: async () => ({
+        ok: true,
+        diffs: [],
+        beforeDb: {} as never,
+        afterDb: {} as never
+      })
+    }
+    const rerender = async (next: Partial<Parameters<typeof Overlay>[0]> = {}): Promise<void> => {
+      currentProps = { ...currentProps, ...next }
+      await act(async () => {
+        root!.render(<Overlay {...currentProps} />)
+      })
+    }
+    await rerender()
+
+    // 1. Open node editor at scale 2
+    const nodeAHit = mountHost.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeAHit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const nodeEditor = mountHost.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    const nodeWrapper = nodeEditor.parentElement as HTMLDivElement
+    expect(nodeEditor.style.fontSize).toBe('32px')
+    expect(nodeEditor.style.lineHeight).toBe('48px')
+
+    // Type draft text
+    await act(async () => {
+      nodeEditor.textContent = 'Draft text'
+      nodeEditor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const prevWidthAt2 = parseFloat(nodeWrapper.style.width)
+    const prevLeftAt2 = parseFloat(nodeWrapper.style.left)
+    const prevTopAt2 = parseFloat(nodeWrapper.style.top)
+
+    // Rerender with scale 2 -> 0.5 + translate
+    const t2 = { x: 60, y: -40, scale: 0.5 }
+    applyTransformMocks(t2)
+    await rerender({ panzoomTransform: t2 })
+
+    const nodeEditorAfter = mountHost.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    expect(nodeEditorAfter).toBe(nodeEditor)
+    expect(nodeEditorAfter.textContent).toBe('Draft text')
+    expect(nodeEditorAfter.style.fontSize).toBe('8px')
+    expect(nodeEditorAfter.style.lineHeight).toBe('12px')
+    const pNodeA2 = projectBoxWithPanzoom(localNodeA, viewport, t2)
+    expect(parseFloat(nodeWrapper.style.width)).toBeCloseTo(pNodeA2.width - 14 * 0.5, 1)
+    expect(parseFloat(nodeWrapper.style.width)).toBeLessThan(prevWidthAt2)
+    expect(parseFloat(nodeWrapper.style.left)).not.toBeCloseTo(prevLeftAt2, 0)
+    expect(parseFloat(nodeWrapper.style.top)).not.toBeCloseTo(prevTopAt2, 0)
+
+    // Element disappears from located while panzoomTransform changes -> stays anchored to last SVG box
+    const t3 = { x: -30, y: 20, scale: 1.5 }
+    const emptyLocated: LocateResult = {
+      ...located,
+      nodes: new Map(),
+      edges: new Map(),
+      edgesByIndex: new Map(),
+      edgeLabels: new Map(),
+      edgeLabelsByIndex: new Map(),
+      clusters: new Map()
+    }
+    await rerender({ located: emptyLocated, panzoomTransform: t3 })
+    expect(nodeEditorAfter.textContent).toBe('Draft text')
+    expect(nodeEditorAfter.style.fontSize).toBe('24px')
+    expect(nodeEditorAfter.style.lineHeight).toBe('36px')
+    const pNodeA3 = projectBoxWithPanzoom(localNodeA, viewport, t3)
+    const pNodeALabel3 = projectBoxWithPanzoom(localNodeLabelA, viewport, t3)
+    const expectedWidth3 = Math.max(pNodeALabel3.width, pNodeA3.width - 14 * 1.5)
+    expect(parseFloat(nodeWrapper.style.width)).toBeCloseTo(expectedWidth3, 1)
+    expect(parseFloat(nodeWrapper.style.left)).toBeCloseTo(pNodeA3.cx - expectedWidth3 / 2, 1)
+
+    // Cancel node editor
+    await act(async () => {
+      nodeEditorAfter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+
+    // 2. Edge label editor follows scale 2 -> 0.5 + translate
+    applyTransformMocks(t1)
+    await rerender({ located, panzoomTransform: t1 })
+    const edgeHit = mountHost.querySelector('.canvas-edge-hit') as Element
+    await act(async () => {
+      edgeHit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const edgeEditor = mountHost.querySelector(
+      '[role="textbox"][aria-label="Edit edge label"]'
+    ) as HTMLDivElement
+    const edgeWrapper = edgeEditor.parentElement as HTMLDivElement
+    expect(edgeEditor.style.fontSize).toBe('28px')
+    await act(async () => {
+      edgeEditor.textContent = 'Edge draft'
+      edgeEditor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    applyTransformMocks(t2)
+    await rerender({ panzoomTransform: t2 })
+    expect(edgeEditor.textContent).toBe('Edge draft')
+    expect(edgeEditor.style.fontSize).toBe('7px')
+    const pEdge2 = projectBoxWithPanzoom(localEdgeLabel, viewport, t2)
+    const expectedEdgeW2 = Math.max(pEdge2.width, 64 * 0.5)
+    expect(parseFloat(edgeWrapper.style.width)).toBeCloseTo(expectedEdgeW2, 1)
+    expect(parseFloat(edgeWrapper.style.left)).toBeCloseTo(pEdge2.cx - expectedEdgeW2 / 2, 1)
+    await act(async () => {
+      edgeEditor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+
+    // 3. Cluster title editor follows scale 2 -> 0.5 + translate
+    applyTransformMocks(t1)
+    await rerender({ located, panzoomTransform: t1 })
+    const clusterHit = mountHost.querySelector('[data-cluster-id="sg1"]') as HTMLElement
+    await act(async () => {
+      clusterHit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const clusterEditor = mountHost.querySelector(
+      '[role="textbox"][aria-label="Rename subgraph"]'
+    ) as HTMLDivElement
+    const clusterWrapper = clusterEditor.parentElement as HTMLDivElement
+    expect(clusterEditor.style.fontSize).toBe('32px')
+    await act(async () => {
+      clusterEditor.textContent = 'Cluster draft'
+      clusterEditor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    applyTransformMocks(t2)
+    await rerender({ panzoomTransform: t2 })
+    expect(clusterEditor.textContent).toBe('Cluster draft')
+    expect(clusterEditor.style.fontSize).toBe('8px')
+    const pClusterLabel2 = projectBoxWithPanzoom(localClusterLabel, viewport, t2)
+    const expectedClusterW2 = Math.max(pClusterLabel2.width, 64 * 0.5)
+    expect(parseFloat(clusterWrapper.style.width)).toBeCloseTo(expectedClusterW2, 1)
+    expect(parseFloat(clusterWrapper.style.left)).toBeCloseTo(
+      pClusterLabel2.cx - expectedClusterW2 / 2,
+      1
+    )
+
+    container.remove()
+    cmHost.remove()
+  })
+})

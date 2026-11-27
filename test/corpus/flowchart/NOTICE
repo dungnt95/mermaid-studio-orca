@@ -1,0 +1,22 @@
+NOTICE
+======
+
+Files in this corpus directory (spike/splitter/corpus/*.mmd) were extracted for
+the P0 differential-testing spike of Mermaid Studio from:
+
+1. mermaid-js/mermaid (v12.3.0, MIT License)
+   - packages/mermaid/src/diagrams/flowchart/parser/*.spec.js
+   - packages/mermaid/src/docs/syntax/flowchart.md
+   Copyright (c) 2014 - 2024 Knut Sveidqvist
+   Licensed under the MIT License:
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+2. Local workspace sample:
+   - projects/card-research/ost-retention.md (1 diagram block)
