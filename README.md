@@ -33,7 +33,7 @@ Draw on the diagram, not just in the code. Mermaid Studio is a WYSIWYG editor fo
 
 ![Themes, hand-drawn style and dark mode](media/screenshot-5.png)
 
-Images are composed from real captures of the editor; sources and the render script live in `media/src` (`node media/src/render.mjs`, then `python3 media/src/optimise.py`).
+Images are composed from real captures of the editor; sources live in `media/src`. With `npm run dev` running: `node media/src/capture.mjs` (raw captures, not committed), then `python3 media/src/gen.py`, `node media/src/render.mjs` and `python3 media/src/optimise.py`.
 
 ## Using it
 

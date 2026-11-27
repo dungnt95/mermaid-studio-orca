@@ -1,8 +1,9 @@
-.DS_Store
 *.tsbuildinfo
+.DS_Store
 .eslintcache
 .feedback
-.smoke/out
 .orca/
+.smoke/out
+media/src/raw/
 node_modules
 node_modules.nosync
