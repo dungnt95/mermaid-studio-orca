@@ -12,10 +12,10 @@ Draw on the diagram, not just in the code. Mermaid Studio is a WYSIWYG editor fo
 - **Select and move many**: marquee-select, move a whole selection or a subgraph with everything inside it, nudge with the arrow keys; one undo step.
 - **Beyond flowcharts**: edit sequence diagrams (participants, messages by dragging between lifelines, arrow types, notes, reorder), state diagrams (states, transitions, start/end, choice/fork/join, composites) and mindmaps (add child/sibling, drag to reparent, shapes) on the canvas.
 - **Visual styling**: shape picker with every Mermaid 12 flowchart shape, fill / transparent / no fill (the border follows the fill until you set it), solid / dashed / no border, text colour, custom colours.
-- **Manual layout when you need it**: switch Auto ↔ Manual, drag nodes freely, re-apply Hierarchical or Adaptive (ELK) layout in one click; positions live in the file's frontmatter (`mermaid-studio-layout`), so the diagram still renders everywhere.
+- **Manual layout when you need it**: switch Auto ↔ Manual, place nodes by hand, then re-run the Layered or Balanced (ELK) engine in one click; positions live in the file's frontmatter (`mermaid-studio-layout`), so the diagram still renders everywhere.
 - **Edits that respect your source**: every canvas action becomes a minimal text patch that is checked against Mermaid's own parser before it lands; formatting, comments and the rest of the file stay untouched.
 - **Safe with agents**: when an agent or git changes the file while you edit, the outside change is three-way merged with your pending edits and your undo history survives.
-- **Full Mermaid 12**: diagram types including mindmap, timeline, architecture and KaTeX math; Hierarchical and Adaptive (ELK) layouts for flowchart, state, class and ER diagrams.
+- **Full Mermaid 12**: diagram types including mindmap, timeline, architecture and KaTeX math; Layered and Balanced (ELK) layout engines for flowchart, state, class and ER diagrams.
 - **Themes for the whole chart**: built-in themes, custom themes, classic or hand-drawn style, diagram font; written to the diagram's frontmatter. Per-node colours are kept when you switch themes, and one click resets them.
 - **Markdown too**: open a `.md` file in the Mermaid Studio view to edit each mermaid fence on the canvas.
 - **Export**: SVG and PNG (1×/2×/4×) through Orca's save dialog.
@@ -29,7 +29,7 @@ Draw on the diagram, not just in the code. Mermaid Studio is a WYSIWYG editor fo
 
 ![Auto or Manual layout; positions are saved in the file](media/screenshot-3.png)
 
-![Sequence and state diagrams on the canvas; mindmaps too](media/screenshot-4.png)
+![Sequence, state and mindmap editing on the canvas; mindmaps too](media/screenshot-4.png)
 
 ![Themes, hand-drawn style and dark mode](media/screenshot-5.png)
 

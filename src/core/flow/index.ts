@@ -64,3 +64,5 @@ export {
 } from './gate'
 
 export { isKnownShape, shortShapeName } from './shapes'
+
+export { effectiveNodeDirection, isSubgraphDirectionIgnored } from './subgraphDirection'

@@ -6,6 +6,8 @@ import { EditLabelIcon, TrashOutlineIcon } from './ToolbarIcons'
 
 export interface ClusterToolbarProps {
   direction?: FlowDirection
+  /** True when Mermaid ignores `direction` because a node inside links outside the subgraph. */
+  directionIgnored?: boolean
   onRename: () => void
   onChangeDirection: (direction: FlowDirection | null) => void
   onUngroup: () => void
@@ -13,6 +15,7 @@ export interface ClusterToolbarProps {
 
 export function ClusterToolbar({
   direction,
+  directionIgnored = false,
   onRename,
   onChangeDirection,
   onUngroup
@@ -37,7 +40,7 @@ export function ClusterToolbar({
         <select
           data-tip="Subgraph direction"
           aria-label="Subgraph direction"
-          value={direction ?? ''}
+          value={direction === 'TD' ? 'TB' : (direction ?? '')}
           onChange={(e) => {
             const val = e.target.value || null
             onChangeDirection(val as FlowDirection | null)
@@ -51,6 +54,15 @@ export function ClusterToolbar({
           ))}
         </select>
       </label>
+      {direction && directionIgnored && (
+        <span
+          className="canvas-toolbar-hint"
+          role="status"
+          data-testid="subgraph-direction-ignored-hint"
+        >
+          Mermaid ignores subgraph direction while nodes inside link outside the subgraph
+        </span>
+      )}
 
       <span className="canvas-tb-divider" aria-hidden="true" />
 

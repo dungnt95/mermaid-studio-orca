@@ -40,7 +40,7 @@ import { diagramEditorFor } from '../canvas/diagramEditors'
 
 // Dot grid: 3 × MANUAL_GRID_SIZE (8) canvas units; coarsened ×2 below this on-screen step.
 const GRID_BASE_SIZE = 24
-const GRID_MIN_SCREEN_STEP = 8
+const GRID_MIN_SCREEN_STEP = 12
 
 export interface PreviewPaneHandle {
   zoomIn: () => void
@@ -238,8 +238,15 @@ export function PreviewPane({
     const svg = svgHostRef.current?.querySelector('svg')
     if (!viewport) return
     const scale = pzRef.current?.getScale() || 1
-    let step = GRID_BASE_SIZE * scale
-    while (step < GRID_MIN_SCREEN_STEP) step *= 2
+    // Fine layer step f in [MIN, BASE] (or >BASE when zoomed in); the coarser layer is 2f.
+    // t = log2(BASE/f) crossfades the layers, and each layer's alpha is scaled so
+    // ink per area stays constant (alpha ∝ step², total = BASE² reference density).
+    let fine = GRID_BASE_SIZE * scale
+    while (fine < GRID_MIN_SCREEN_STEP) fine *= 2
+    const t = fine < GRID_BASE_SIZE ? Math.log2(GRID_BASE_SIZE / fine) : 0
+    const ratio = fine / GRID_BASE_SIZE
+    const alphaFine = Math.min(1, (1 - t) * ratio * ratio)
+    const alphaCoarse = Math.min(1, t * 4 * ratio * ratio)
     let ox = 0
     let oy = 0
     if (svg) {
@@ -250,11 +257,16 @@ export function PreviewPane({
       ox = sr.left - vr.left - (vb ? vb.x * k : 0)
       oy = sr.top - vr.top - (vb ? vb.y * k : 0)
     }
-    const wrap = (v: number): number => (((v % step) + step) % step) - step / 2
+    const wrap = (v: number, step: number): number => (((v % step) + step) % step) - step / 2
     const style = viewport.style
-    style.setProperty('--grid-size', `${step}px`)
-    style.setProperty('--grid-x', `${wrap(ox)}px`)
-    style.setProperty('--grid-y', `${wrap(oy)}px`)
+    style.setProperty('--grid-size', `${fine}px`)
+    style.setProperty('--grid-x', `${wrap(ox, fine)}px`)
+    style.setProperty('--grid-y', `${wrap(oy, fine)}px`)
+    style.setProperty('--grid-size-2', `${fine * 2}px`)
+    style.setProperty('--grid-x-2', `${wrap(ox, fine * 2)}px`)
+    style.setProperty('--grid-y-2', `${wrap(oy, fine * 2)}px`)
+    style.setProperty('--grid-a', `${(alphaFine * 100).toFixed(1)}%`)
+    style.setProperty('--grid-a-2', `${(alphaCoarse * 100).toFixed(1)}%`)
   }, [])
 
   // Initialize @panzoom/panzoom once
@@ -268,7 +280,8 @@ export function PreviewPane({
       minScale: 0.15,
       step: 0.18,
       canvas: true,
-      animate: false
+      animate: false,
+      cursor: 'default'
     })
     pzRef.current = pz
 
@@ -608,8 +621,8 @@ export function PreviewPane({
               {isFlowchartKind(diagramKind) && layoutMode === 'manual'
                 ? 'Manual'
                 : activeAutoLayout === 'elk'
-                  ? 'Adaptive'
-                  : 'Hierarchical'}
+                  ? 'Balanced'
+                  : 'Layered'}
             </span>
           )}
           {showLargeElkWarning && (

@@ -19,8 +19,9 @@ const edges = [
   [0, 2],
   [1, 2]
 ]
-const BG0 = [255, 110, 120]
-const BG1 = [200, 40, 100]
+const BG0 = [15, 118, 110] // #0F766E deep teal
+const BG1 = [14, 156, 190] // toward cyan
+const INK = [11, 18, 32] // #0B1220
 
 function distSeg(px, py, [ax, ay], [bx, by]) {
   const dx = bx - ax
@@ -49,7 +50,7 @@ for (let y = 0; y < N; y++) {
         const onEdge = edges.some(([i, j]) => distSeg(px, py, nodes[i], nodes[j]) <= 5)
         const dN = nodes.map(([nx, ny]) => Math.hypot(px - nx, py - ny))
         if (onEdge || dN.some((d) => d <= R)) c = [255, 255, 255]
-        if (dN.some((d) => d <= R - 9)) c = BG1
+        if (dN.some((d) => d <= R - 9)) c = INK
         r += c[0]; g += c[1]; b += c[2]; a += 255
       }
     }

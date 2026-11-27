@@ -184,7 +184,7 @@
 }
 
 .canvas-node-hit.is-draggable {
-  cursor: grab;
+  cursor: pointer;
 }
 
 .canvas-node-hit.is-dragging {
@@ -724,6 +724,26 @@
   background: var(--tb-pill);
   color: var(--text-primary);
   font-size: 12px;
+}
+
+/* Caption under the cluster toolbar: subgraph direction has no effect in Mermaid right now */
+.canvas-toolbar-hint {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 280px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: var(--tb-border, 0.5px solid var(--border-strong));
+  background: var(--tb-bg);
+  box-shadow: var(--tb-shadow);
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
 }
 
 /* Error toast */

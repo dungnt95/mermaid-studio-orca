@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "mermaid-studio",
   "name": "Mermaid Studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "WYSIWYG visual editor for Mermaid diagrams: edit flowcharts, sequence, state and mindmap diagrams directly on the canvas, with code and canvas kept in sync. Shapes, colours, manual layout, themes, Markdown fences and SVG/PNG export. Unofficial; not affiliated with the Mermaid project.",
   "author": {
     "name": "dungnt95",
@@ -36,14 +36,14 @@
     },
     {
       "path": "media/screenshot-3.png",
-      "alt": "A flowchart in Manual layout mode with a node dragged to a new position and the Auto / Manual switch and layout engine menu visible.",
+      "alt": "A flowchart in Manual layout with a dragged node, the Auto / Manual switch and the Layered layout engine menu.",
       "caption": "Auto or Manual layout; positions are saved in the file.",
       "theme": "light"
     },
     {
       "path": "media/screenshot-4.png",
-      "alt": "A sequence diagram in light mode and a state diagram in dark mode, both in edit mode on the canvas.",
-      "caption": "Sequence and state diagrams on the canvas.",
+      "alt": "A sequence diagram, a state diagram in dark mode and a styled mindmap, all in edit mode on the canvas.",
+      "caption": "Sequence, state and mindmap editing on the canvas.",
       "theme": "light"
     },
     {

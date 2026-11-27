@@ -761,19 +761,34 @@ html.dark .preview-pane[data-canvas-theme='light'] {
   min-height: 0;
   position: relative;
   overflow: hidden;
-  cursor: grab;
-  /* Canvas-space dot grid; --grid-* are set by PreviewPane on every panzoom change. */
-  background-image: radial-gradient(var(--canvas-dot, var(--border-subtle)) 1px, transparent 1px);
-  background-size: var(--grid-size, 24px) var(--grid-size, 24px);
-  background-position: var(--grid-x, 0) var(--grid-y, 0);
+  cursor: default;
+  /* Two crossfading dot layers (step f and 2f); --grid-* are set by PreviewPane on every panzoom change. */
+  background-image:
+    radial-gradient(
+      color-mix(in srgb, var(--canvas-dot, var(--border-subtle)) var(--grid-a, 100%), transparent) 1px,
+      transparent 1px
+    ),
+    radial-gradient(
+      color-mix(in srgb, var(--canvas-dot, var(--border-subtle)) var(--grid-a-2, 0%), transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    var(--grid-size, 24px) var(--grid-size, 24px),
+    var(--grid-size-2, 48px) var(--grid-size-2, 48px);
+  background-position:
+    var(--grid-x, 0) var(--grid-y, 0),
+    var(--grid-x-2, 0) var(--grid-y-2, 0);
   outline: none;
 }
 
-.preview-viewport.is-space-pan {
+/* Pan mode (Space held): the whole canvas, including diagram children, shows grab/grabbing. */
+.preview-viewport.is-space-pan,
+.preview-viewport.is-space-pan * {
   cursor: grab;
 }
 
-.preview-viewport:active {
+.preview-viewport.is-space-pan:active,
+.preview-viewport.is-space-pan:active * {
   cursor: grabbing;
 }
 

@@ -16,15 +16,6 @@ export interface LayoutPickerProps {
   onSelect: (choice: AutoLayoutChoice) => void
 }
 
-const HIERARCHICAL_PATH =
-  'M5 22C4.167 22 3.458 21.708 2.875 21.125C2.292 20.542 2 19.833 2 19C2 18.35 2.188 17.767 2.563 17.25C2.938 16.733 3.417 16.375 4 16.175L4 14C4 13.167 4.292 12.458 4.875 11.875C5.458 11.292 6.167 11 7 11L11 11L11 7.825C10.417 7.625 9.938 7.267 9.563 6.75C9.188 6.233 9.001 5.65 9 5C9 4.167 9.292 3.458 9.875 2.875C10.458 2.292 11.167 2 12 2C12.833 2 13.542 2.292 14.125 2.875C14.708 3.458 15 4.167 15 5C15 5.65 14.813 6.233 14.438 6.75C14.063 7.267 13.584 7.625 13 7.825L13 11L17 11C17.833 11 18.542 11.292 19.125 11.875C19.708 12.458 20 13.167 20 14L20 16.175C20.583 16.375 21.063 16.733 21.438 17.25C21.813 17.767 22.001 18.35 22 19C22 19.833 21.708 20.542 21.125 21.125C20.542 21.708 19.833 22 19 22C18.167 22 17.458 21.708 16.875 21.125C16.292 20.542 16 19.833 16 19C16 18.35 16.188 17.767 16.563 17.25C16.938 16.733 17.417 16.375 18 16.175L18 14C18 13.717 17.904 13.479 17.712 13.288C17.52 13.097 17.283 13.001 17 13L13 13L13 16.175C13.583 16.375 14.063 16.733 14.438 17.25C14.813 17.767 15.001 18.35 15 19C15 19.833 14.708 20.542 14.125 21.125C13.542 21.708 12.833 22 12 22C11.167 22 10.458 21.708 9.875 21.125C9.292 20.542 9 19.833 9 19C9 18.35 9.188 17.767 9.563 17.25C9.938 16.733 10.417 16.375 11 16.175L11 13L7 13C6.717 13 6.479 13.096 6.288 13.288C6.097 13.48 6.001 13.717 6 14L6 16.175C6.583 16.375 7.063 16.733 7.438 17.25C7.813 17.767 8.001 18.35 8 19C8 19.833 7.708 20.542 7.125 21.125C6.542 21.708 5.833 22 5 22M12 20C12.283 20 12.521 19.904 12.713 19.712C12.905 19.52 13.001 19.283 13 19C12.999 18.717 12.903 18.48 12.712 18.288C12.521 18.096 12.283 18 12 18C11.717 18 11.479 18.096 11.288 18.288C11.097 18.48 11.001 18.717 11 19C10.999 19.283 11.095 19.52 11.288 19.713C11.481 19.906 11.718 20.001 12 20M5 20C5.283 20 5.521 19.904 5.713 19.712C5.905 19.52 6.001 19.283 6 19C5.999 18.717 5.903 18.48 5.712 18.288C5.521 18.096 5.283 18 5 18C4.717 18 4.479 18.096 4.288 18.288C4.097 18.48 4.001 18.717 4 19C3.999 19.283 4.095 19.52 4.288 19.713C4.481 19.906 4.718 20.001 5 20M19 20C19.283 20 19.521 19.904 19.713 19.712C19.905 19.52 20.001 19.283 20 19C19.999 18.717 19.903 18.48 19.712 18.288C19.521 18.096 19.283 18 19 18C18.717 18 18.479 18.096 18.288 18.288C18.097 18.48 18.001 18.717 18 19C17.999 19.283 18.095 19.52 18.288 19.713C18.481 19.906 18.718 20.001 19 20M12 6C12.283 6 12.521 5.904 12.713 5.712C12.905 5.52 13.001 5.283 13 5C12.999 4.717 12.903 4.48 12.712 4.288C12.521 4.096 12.283 4 12 4C11.717 4 11.479 4.096 11.288 4.288C11.097 4.48 11.001 4.717 11 5C10.999 5.283 11.095 5.52 11.288 5.713C11.481 5.906 11.718 6.001 12 6'
-
-const ADAPTIVE_PATH =
-  'M7 22q-1.25 0-2.125-.875T4 19q0-.975.563-1.75T6 16.175v-8.35q-.875-.3-1.437-1.075T4 5q0-1.25.875-2.125T7 2t2.125.875T10 5q0 .975-.562 1.75T8 7.825V8q0 1.25.875 2.125T11 11h2q2.075 0 3.538 1.463T18 16v.175q.875.3 1.438 1.075T20 19q0 1.25-.875 2.125T17 22t-2.125-.875T14 19q0-.975.563-1.75T16 16.175V16q0-1.25-.875-2.125T13 13h-2q-.85 0-1.612-.262T8 12v4.175q.875.3 1.438 1.075T10 19q0 1.25-.875 2.125T7 22m0-2q.425 0 .713-.288T8 19t-.288-.712T7 18t-.712.288T6 19t.288.713T7 20m10 0q.425 0 .713-.288T18 19t-.288-.712T17 18t-.712.288T16 19t.288.713T17 20M7 6q.425 0 .713-.288T8 5t-.288-.712T7 4t-.712.288T6 5t.288.713T7 6'
-
-const MANUAL_PATH =
-  'M10 22q-.825 0-1.538-.362T7.2 20.6l-4.65-6.2q-.3-.4-.262-.9t.387-.85q.35-.35.875-.362t.9.337L7 14.7V5.5q0-.625.438-1.062T8.5 4t1.063.438T10 5.5V11h1V3.5q0-.625.438-1.062T12.5 2t1.063.438T14 3.5V11h1V4.5q0-.625.438-1.062T16.5 3t1.063.438T18 4.5V11h1V7.5q0-.625.438-1.062T20.5 6t1.063.438T22 7.5v8.75q0 2.4-1.675 4.075T16.25 22zm0-2h6.25q1.575 0 2.663-1.087T20 16.25V7.5q0-.2-.15-.35T19.5 7t-.35.15t-.15.35V13h-2V4.5q0-.2-.15-.35T16.5 4t-.35.15t-.15.35V13h-2V3.5q0-.2-.15-.35T12.5 3t-.35.15T12 3.5V13h-2V5.5q0-.2-.15-.35T8.5 5t-.35.15T8 5.5v11.35l-2.65-2.05l3.45 4.6q.225.3.55.45t.65.15'
-
 const ELK_SUPPORTED_KINDS: Record<string, true> = {
   flowchart: true,
   'flowchart-v2': true,
@@ -36,12 +27,54 @@ const ELK_SUPPORTED_KINDS: Record<string, true> = {
   erDiagram: true
 }
 
+const ICON_STROKE = {
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.5,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round'
+} as const
+
+/** Original 20×20 outline glyphs (1.5px stroke, currentColor). */
 function LayoutIcon({ choice, size }: { choice: LayoutChoice; size: number }): React.JSX.Element {
-  const path =
-    choice === 'dagre' ? HIERARCHICAL_PATH : choice === 'elk' ? ADAPTIVE_PATH : MANUAL_PATH
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d={path} />
+    <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" {...ICON_STROKE}>
+      {choice === 'dagre' ? (
+        // Layered: flow arrow on the left, three rows of boxes
+        <>
+          <path d="M3.5 3v13M1.5 14l2 2.5 2-2.5" />
+          <rect x="8" y="2.5" width="3.5" height="3" rx="0.8" />
+          <rect x="13.5" y="2.5" width="3.5" height="3" rx="0.8" />
+          <rect x="10.5" y="8.5" width="4" height="3" rx="0.8" />
+          <rect x="8" y="14.5" width="3.5" height="3" rx="0.8" />
+          <rect x="13.5" y="14.5" width="3.5" height="3" rx="0.8" />
+        </>
+      ) : choice === 'elk' ? (
+        // Spacious: spread nodes joined by smooth curved edges
+        <>
+          <circle cx="4" cy="4.5" r="2" />
+          <circle cx="4" cy="15.5" r="2" />
+          <circle cx="16" cy="10" r="2" />
+          <path d="M6 4.5c4 0 4 5.5 8 5.5M6 15.5c4 0 4-5.5 8-5.5" />
+        </>
+      ) : choice === 'manual' ? (
+        // Manual: a node with four move arrows
+        <>
+          <rect x="7" y="7" width="6" height="6" rx="1.2" />
+          <path d="M10 1.5v3M8.5 3L10 1.5 11.5 3M10 18.5v-3M8.5 17l1.5 1.5 1.5-1.5M1.5 10h3M3 8.5L1.5 10 3 11.5M18.5 10h-3M17 8.5l1.5 1.5-1.5 1.5" />
+        </>
+      ) : null}
+    </svg>
+  )
+}
+
+/** Auto: a wand with a sparkle. */
+function AutoIcon({ size }: { size: number }): React.JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" {...ICON_STROKE}>
+      <path d="M3 17l8-8" />
+      <path d="M14 2.5v5M11.5 5h5" />
+      <path d="M16.5 11v2.5M15.25 12.25h2.5M6 3v2M5 4h2" />
     </svg>
   )
 }
@@ -55,13 +88,13 @@ interface LayoutOptionDef {
 const ALL_OPTIONS: readonly LayoutOptionDef[] = [
   {
     id: 'dagre',
-    title: 'Hierarchical',
-    description: 'Arranges nodes in ordered levels following their hierarchy.'
+    title: 'Layered',
+    description: 'Places nodes in rows by dependency, flowing in the chosen direction.'
   },
   {
     id: 'elk',
-    title: 'Adaptive',
-    description: 'Rearranges nodes based on their context to keep the diagram organized.'
+    title: 'Balanced',
+    description: 'Untangles crossing edges and evens out spacing; best for large diagrams.'
   }
 ]
 
@@ -144,7 +177,7 @@ export function LayoutPicker({
         aria-expanded={isOpen}
         title={
           reapplies
-            ? `Re-apply an auto layout to all nodes${shortcut ? ` (${shortcut})` : ''}`
+            ? `Re-run a layout engine over all nodes${shortcut ? ` (${shortcut})` : ''}`
             : `Choose layout engine${shortcut ? ` (${shortcut})` : ''}`
         }
         onClick={() => setOpen(!isOpen)}
@@ -174,7 +207,7 @@ export function LayoutPicker({
           aria-label="Layout"
         >
           <div className="layout-picker-section">
-            <span>{reapplies ? 'Apply auto layout' : 'Auto layout'}</span>
+            <span>{reapplies ? 'Re-run layout engine' : 'Layout engine'}</span>
             {frontmatterLayout && <span className="layout-picker-file-note">set in file</span>}
           </div>
           <div
@@ -245,17 +278,26 @@ export function LayoutModeToggle({
   disabled,
   onChange
 }: LayoutModeToggleProps): React.JSX.Element {
-  const options: readonly { mode: LayoutMode; label: string; icon: LayoutChoice; title: string }[] =
-    [
-      { mode: 'auto', label: 'Auto', icon: 'dagre', title: 'Automatic layout' },
-      {
-        mode: 'manual',
-        label: 'Manual',
-        icon: 'manual',
-        title:
-          'Manual layout: drag nodes freely. Positions are saved in the file frontmatter; GitHub/Obsidian still show an automatic layout.'
-      }
-    ]
+  const options: readonly {
+    mode: LayoutMode
+    label: string
+    icon: 'auto' | 'manual'
+    title: string
+  }[] = [
+    {
+      mode: 'auto',
+      label: 'Auto',
+      icon: 'auto',
+      title: 'Auto: the layout engine positions every node for you.'
+    },
+    {
+      mode: 'manual',
+      label: 'Manual',
+      icon: 'manual',
+      title:
+        'Manual: you place each node by hand. Positions are stored in the file frontmatter; other Mermaid viewers still lay the diagram out themselves.'
+    }
+  ]
   return (
     <div className="layout-mode-toggle" role="group" aria-label="Layout mode">
       {options.map((o) => (
@@ -271,7 +313,7 @@ export function LayoutModeToggle({
             if (layoutMode !== o.mode) onChange(o.mode)
           }}
         >
-          <LayoutIcon choice={o.icon} size={14} />
+          {o.icon === 'auto' ? <AutoIcon size={14} /> : <LayoutIcon choice="manual" size={14} />}
           <span>{o.label}</span>
         </button>
       ))}

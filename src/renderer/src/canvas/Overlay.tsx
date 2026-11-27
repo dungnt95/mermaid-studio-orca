@@ -1,7 +1,13 @@
 import type { EditorView } from '@codemirror/view'
 import type { StateEffect } from '@codemirror/state'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { buildModel, splitStatements, type FlowModel, type SubgraphModel } from '../../../core/flow'
+import {
+  buildModel,
+  effectiveNodeDirection,
+  isSubgraphDirectionIgnored,
+  splitStatements,
+  type FlowModel
+} from '../../../core/flow'
 import type { LayoutMode } from '../../../core/layout'
 import {
   EDGE_CURVES,
@@ -33,8 +39,10 @@ import {
   nudgeStep,
   resolveMoveSet,
   snapGroupDelta,
+  subgraphDescendants,
   type RectLike
 } from './groupMove'
+import { relayoutMembers } from './subgraphLayout'
 import {
   buildOpContext,
   dispatchPatches,
@@ -442,17 +450,6 @@ function flowSide(direction: string | undefined): HandleSide {
     default:
       return 'bottom'
   }
-}
-
-/** Direction that governs `nodeId`: its innermost subgraph's own `direction`, else the diagram's. */
-function effectiveNodeDirection(model: FlowModel, nodeId: string): string | undefined {
-  let best: SubgraphModel | undefined
-  for (const sg of model.subgraphs) {
-    if (sg.direction && sg.memberIds.includes(nodeId)) {
-      if (!best || sg.startStmtIndex > best.startStmtIndex) best = sg
-    }
-  }
-  return best?.direction ?? model.direction
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -3127,18 +3124,59 @@ export function Overlay({
                   <ClusterToolbar
                     direction={primaryCluster.direction as FlowDirection | undefined}
                     onRename={() => openClusterInlineEdit(primaryCluster.id)}
+                    directionIgnored={isSubgraphDirectionIgnored(model, primaryCluster.id)}
                     onChangeDirection={(direction) => {
-                      void executeOp(
-                        ops.setSubgraphDirection,
-                        { id: primaryCluster.id, direction },
-                        {
-                          nextSelectionFallback: {
-                            nodes: [],
-                            edges: [],
-                            clusters: [primaryCluster.id]
+                      const clusterId = primaryCluster.id
+                      void (async () => {
+                        // Manual positions would mask the new direction: lay the edited text out,
+                        // then re-arrange only this subgraph's nodes (kept in place) in the same
+                        // undoable transaction. Mermaid ignores the direction while the subgraph
+                        // links outside, so there is nothing to re-arrange then.
+                        let positions: PositionMap | null = null
+                        if (
+                          layoutMode === 'manual' &&
+                          layoutForText &&
+                          manualPositions &&
+                          !isSubgraphDirectionIgnored(model, clusterId)
+                        ) {
+                          try {
+                            const base = editorView ? editorView.state.doc.toString() : text
+                            const candidate = await runOp(
+                              base,
+                              ops.setSubgraphDirection,
+                              { id: clusterId, direction },
+                              { verify }
+                            )
+                            if (candidate.ok) {
+                              const members = subgraphDescendants(model.subgraphs, clusterId).nodes
+                              positions = relayoutMembers(
+                                manualPositions,
+                                await layoutForText(candidate.nextText),
+                                members
+                              )
+                            }
+                          } catch (err) {
+                            console.error('Subgraph direction layout failed', err)
                           }
                         }
-                      )
+                        const next = positions
+                        await executeOp(
+                          ops.setSubgraphDirection,
+                          { id: clusterId, direction },
+                          {
+                            nextSelectionFallback: {
+                              nodes: [],
+                              edges: [],
+                              clusters: [clusterId]
+                            },
+                            ...(next
+                              ? {
+                                  extraEffects: () => [setPositionsEffect.of(clonePositions(next))]
+                                }
+                              : {})
+                          }
+                        )
+                      })()
                     }}
                     onUngroup={() => {
                       void executeOp(

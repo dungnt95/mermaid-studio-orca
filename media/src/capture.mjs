@@ -38,9 +38,14 @@ if (which==='5') {
   let {b,p}=await open('checkout',{dark:true}); await edit(p); await fit(p,1)
   await p.getByRole('button',{name:'Theme'}).click(); await p.waitForTimeout(800)
   await p.screenshot({path:R+'s5a.png'}); await b.close()
-  ;({b,p}=await open('checkout')); await edit(p); await fit(p,1)
+  ;({b,p}=await open('checkout',{dark:true})); await edit(p); await fit(p,1)
   await p.getByRole('button',{name:'Theme'}).click(); await p.waitForTimeout(500)
   await p.getByRole('button',{name:'Hand-drawn'}).click(); await p.waitForTimeout(800)
   await p.getByRole('button',{name:'Theme'}).click(); await p.waitForTimeout(600)
-  await p.screenshot({path:R+'s5c.png'}); await b.close()
+  await p.screenshot({path:R+'s5b.png'}); await b.close()
+}
+
+if (which==='6') {
+  const {b,p}=await open('launch'); await edit(p); await p.getByText('Fit',{exact:true}).click(); await p.waitForTimeout(900)
+  await p.screenshot({path:R+'s6.png'}); await b.close()
 }
