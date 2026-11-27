@@ -49,6 +49,13 @@ import {
   type DiagramStylePatch
 } from './components/frontmatter'
 import { setPositionsEffect } from './components/positionsField'
+import { isolateHistory } from '@codemirror/commands'
+import {
+  findManualSwitchTransition,
+  pushManualSwitch,
+  resolveManualEntryPositions,
+  type ManualSwitch
+} from './canvas/manualLayout'
 import { isPlainInputElement, isTypingTarget, matchAnyShortcut } from './components/shortcutMatch'
 import { exportPng, exportSvg } from './export'
 import type { PositionMap } from './layout'
@@ -210,6 +217,8 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   const layoutEngineRef = useRef<PreviewLayoutSetting | null>(initial.layout.engine)
   /** Engine that produced each applied layout, so Cmd+Z/Cmd+Shift+Z restore the engine with it. */
   const engineSnapshotsRef = useRef<EngineSnapshot[]>([])
+  /** Auto → Manual switches, so Cmd+Z/Cmd+Shift+Z flip the mode back with the positions. */
+  const manualSwitchesRef = useRef<ManualSwitch[]>([])
   const setLayoutEngine = useCallback((v: PreviewLayoutSetting | null) => {
     layoutEngineRef.current = v
     setLayoutEngineState(v)
@@ -292,6 +301,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
       blockViewRef.current = block ? openBlockView(nextFileText, block) : null
       prevNodeIdsRef.current = null
       engineSnapshotsRef.current = []
+      manualSwitchesRef.current = []
       setSelection(EMPTY_SELECTION)
       setBlockIndex(block ? block.index : -1)
       setDiagramText(text)
@@ -334,6 +344,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
 
     function applyLayout(loaded: BlockLayout): void {
       prevNodeIdsRef.current = null
+      manualSwitchesRef.current = []
       setLayoutMode(loaded.mode)
       setLayoutEngine(loaded.engine)
       setManualPositions(loaded.positions)
@@ -374,6 +385,29 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     (positions: PositionMap, fromSidecar: boolean) => {
       if (!positionsEqual(positionsRef.current, positions)) setManualPositions(positions)
       if (fromSidecar) return
+      // Undo/redo across an Auto → Manual switch flips the mode with the positions.
+      const transition = findManualSwitchTransition(
+        manualSwitchesRef.current,
+        layoutModeRef.current,
+        positions
+      )
+      if (transition) {
+        const index = blockIndexRef.current
+        const text = diagramTextRef.current
+        setLayoutMode(transition.to)
+        persistSidecar(
+          transition.to === 'auto'
+            ? updateSidecarPositions(
+                sidecarRef.current,
+                index,
+                text,
+                transition.entry.stored,
+                'auto'
+              )
+            : updateSidecarPositions(sidecarRef.current, index, text, positions, 'manual')
+        )
+        return
+      }
       // Undo/redo across an engine re-apply: bring the engine (picker label + sidecar) back too.
       const snap = findEngineSnapshot(engineSnapshotsRef.current, positions)
       if (snap && snap.engine !== layoutEngineRef.current) {
@@ -397,7 +431,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
         )
       )
     },
-    [persistSidecar, setLayoutEngine, setManualPositions]
+    [persistSidecar, setLayoutEngine, setLayoutMode, setManualPositions]
   )
 
   // ── Canvas selection ↔ code ────────────────────────────────────────────────
@@ -450,35 +484,42 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   }, [flowParsed, layoutMode, persistSidecar, setManualPositions])
 
   const handleSwitchLayoutMode = useCallback(
-    (mode: LayoutMode, seededPositions?: PositionMap) => {
+    (mode: LayoutMode, renderedPositions?: PositionMap) => {
       if (readOnly) return
       const index = blockIndexRef.current
       const text = diagramTextRef.current
-      const existing = positionsRef.current
-      let nextPositions = existing
 
       if (mode === 'manual') {
-        if (Object.keys(existing).length === 0 && seededPositions) {
-          nextPositions = clonePositions(seededPositions)
-        } else if (seededPositions) {
-          const merged = clonePositions(existing)
-          for (const [id, pos] of Object.entries(seededPositions)) {
-            if (!merged[id]) merged[id] = { x: pos.x, y: pos.y }
-          }
-          nextPositions = merged
+        if (layoutModeRef.current === 'manual') return
+        // Auto → Manual is a switch, not a load: adopt what is on screen, replacing stored positions.
+        const before = clonePositions(positionsRef.current)
+        const after = resolveManualEntryPositions(before, renderedPositions)
+        const stored = clonePositions(
+          sidecarRef.current.blocks.find((b) => b.key.index === index)?.nodes ?? {}
+        )
+        const view = editorView
+        if (view) {
+          // One transaction = one Cmd+Z; the position listener persists the new Manual positions.
+          view.dispatch({
+            effects: setPositionsEffect.of(clonePositions(after)),
+            annotations: isolateHistory.of('full'),
+            userEvent: 'canvas.layout'
+          })
+        } else {
+          setManualPositions(after)
+          persistSidecar(updateSidecarPositions(sidecarRef.current, index, text, after, 'manual'))
         }
-        setManualPositions(nextPositions)
-        editorRef.current?.setPositions(nextPositions, { addToHistory: false, fromSidecar: true })
+        setLayoutMode('manual')
+        pushManualSwitch(manualSwitchesRef.current, { before, after, stored })
+        return
       }
 
       setLayoutMode(mode)
       persistSidecar(
-        mode === 'manual'
-          ? updateSidecarPositions(sidecarRef.current, index, text, nextPositions, 'manual')
-          : updateSidecarMode(sidecarRef.current, index, text, nextPositions, 'auto')
+        updateSidecarMode(sidecarRef.current, index, text, positionsRef.current, 'auto')
       )
     },
-    [persistSidecar, readOnly, setLayoutMode, setManualPositions]
+    [editorView, persistSidecar, readOnly, setLayoutMode, setManualPositions]
   )
 
   const handleCommitNodeDrag = useCallback(

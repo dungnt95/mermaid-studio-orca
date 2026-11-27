@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { createEmptySidecar, setPositions } from '../../../core/layout'
 import {
   createPositionHistory,
+  findManualSwitchTransition,
   intersectBoxBoundary,
+  pushManualSwitch,
+  resolveManualEntryPositions,
+  type ManualSwitch,
   pushPositionSnapshot,
   redoPositionSnapshot,
   snapToGrid,
@@ -61,5 +65,29 @@ describe('manualLayout.ts', () => {
     sidecar = updateSidecarRemovedNodes(sidecar, 0, ['B'])
     expect(sidecar.blocks[0].nodes).toEqual({ A1: { x: 80, y: 40 } })
     expect(sidecar.blocks[0].orphans.B).toBeTruthy()
+  })
+})
+
+describe('Auto → Manual seeding', () => {
+  const stored = { A: { x: 10, y: 10 }, B: { x: 90, y: 90 } }
+  const rendered = { A: { x: 0, y: 0 }, B: { x: 0, y: 120 }, C: { x: 0, y: 240 } }
+
+  it('replaces stored positions with the rendered layout (no merge)', () => {
+    const next = resolveManualEntryPositions(stored, rendered)
+    expect(next).toEqual(rendered)
+    expect(next).not.toBe(rendered)
+  })
+
+  it('falls back to the existing positions only when nothing is rendered', () => {
+    expect(resolveManualEntryPositions(stored, undefined)).toEqual(stored)
+  })
+
+  it('maps undo/redo positions to a mode flip', () => {
+    const list: ManualSwitch[] = []
+    pushManualSwitch(list, { before: stored, after: rendered, stored })
+    expect(findManualSwitchTransition(list, 'manual', stored)?.to).toBe('auto')
+    expect(findManualSwitchTransition(list, 'auto', rendered)?.to).toBe('manual')
+    expect(findManualSwitchTransition(list, 'manual', rendered)).toBeUndefined()
+    expect(findManualSwitchTransition(list, 'auto', stored)).toBeUndefined()
   })
 })

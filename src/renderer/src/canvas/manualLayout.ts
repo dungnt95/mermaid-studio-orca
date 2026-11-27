@@ -163,3 +163,45 @@ export function updateSidecarRenamedNode(
 ): LayoutSidecar {
   return renameNode(sidecar, blockIndex, oldId, newId)
 }
+
+/**
+ * Auto → Manual switch record. `before`/`after` are the editor positions field around the switch
+ * (what undo/redo restores); `stored` is the block's saved sidecar positions that undo keeps intact.
+ */
+export interface ManualSwitch {
+  before: PositionMap
+  after: PositionMap
+  stored: PositionMap
+}
+
+/** Entering Manual from Auto always adopts what is rendered; only without a render fall back to stored. */
+export function resolveManualEntryPositions(
+  existing: PositionMap,
+  rendered: PositionMap | undefined
+): PositionMap {
+  return clonePositions(rendered ?? existing)
+}
+
+const MAX_MANUAL_SWITCHES = 20
+
+export function pushManualSwitch(list: ManualSwitch[], entry: ManualSwitch): void {
+  list.push(entry)
+  if (list.length > MAX_MANUAL_SWITCHES) list.splice(0, list.length - MAX_MANUAL_SWITCHES)
+}
+
+/**
+ * A non-sidecar positions change produced by undo/redo across a switch: Manual + positions equal to
+ * a switch's `before` means undo (back to Auto); Auto + equal to `after` means redo.
+ */
+export function findManualSwitchTransition(
+  list: readonly ManualSwitch[],
+  mode: LayoutMode,
+  positions: PositionMap
+): { to: LayoutMode; entry: ManualSwitch } | undefined {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const entry = list[i]
+    if (mode === 'manual' && positionsEqual(entry.before, positions)) return { to: 'auto', entry }
+    if (mode === 'auto' && positionsEqual(entry.after, positions)) return { to: 'manual', entry }
+  }
+  return undefined
+}

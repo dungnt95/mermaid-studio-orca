@@ -63,6 +63,56 @@ export interface EffectiveNodeStyle {
   color: string | undefined
 }
 
+function hexWithAlpha(hex: string, alpha: number): string {
+  return alpha < 1
+    ? `${hex}${Math.round(alpha * 255)
+        .toString(16)
+        .padStart(2, '0')}`
+    : hex
+}
+
+/** Mermaid's `handDrawn` look renders nodes through rough.js instead of a CSS-styled rect. */
+function isRoughNode(nodeEl: Element): boolean {
+  return nodeEl.classList.contains('rough-node') || nodeEl.getAttribute('data-look') === 'handDrawn'
+}
+
+/**
+ * rough.js emits the fill as hachure *strokes* (`fill="none"`, `stroke` = the fill colour, width
+ * 1.5) followed by the border path (`stroke` = border colour, dash on this path only). A node
+ * without a border has just the fill path; `fillStyle: solid` paints the first path's `fill`.
+ */
+function readRoughShape(
+  nodeEl: Element
+): { fill: string; stroke: string; strokeWidth: string; dash: string } | null {
+  if (!isRoughNode(nodeEl)) return null
+  const paths = Array.from(nodeEl.querySelectorAll('path')).filter(
+    (el) => el.closest('.label, foreignObject, .nodeLabel, marker') === null
+  )
+  if (paths.length === 0) return null
+  const first = getComputedStyle(paths[0])
+  let fill = 'none'
+  const solid = parseRgba(first.fill)
+  if (first.fill.trim().toLowerCase() !== 'none' && solid && solid.alpha > 0) {
+    fill = hexWithAlpha(solid.hex, solid.alpha)
+  } else {
+    const hachure = parseRgba(first.stroke)
+    if (hachure && hachure.alpha > 0) fill = hexWithAlpha(hachure.hex, hachure.alpha)
+  }
+  if (paths.length < 2) {
+    return { fill, stroke: 'none', strokeWidth: '0', dash: 'none' }
+  }
+  const border = getComputedStyle(paths[paths.length - 1])
+  const strokeParsed = parseRgba(border.stroke)
+  const dash = border.strokeDasharray
+  return {
+    fill,
+    stroke: strokeParsed && strokeParsed.alpha > 0 ? strokeParsed.hex : 'none',
+    strokeWidth: border.strokeWidth,
+    // rough.js always writes `stroke-dasharray="0 0"` for solid borders.
+    dash: /^[\s0,.px]*$/.test(dash) ? 'none' : dash
+  }
+}
+
 function shapeOf(nodeEl: Element): Element | null {
   const inLabel = (el: Element): boolean => el.closest('.label, foreignObject, .nodeLabel') !== null
   const all = Array.from(nodeEl.querySelectorAll(SHAPE_SELECTOR)).filter((el) => !inLabel(el))
@@ -78,26 +128,34 @@ export function readEffectiveNodeStyle(
   nodeEl: Element | null | undefined
 ): EffectiveNodeStyle | null {
   if (!nodeEl) return null
-  const shape = shapeOf(nodeEl)
-  if (!shape) return null
-  const cs = getComputedStyle(shape)
-  const fillRaw = cs.fill.trim().toLowerCase()
+  const rough = readRoughShape(nodeEl)
+  const shape = rough ? null : shapeOf(nodeEl)
+  if (!rough && !shape) return null
   let fill: string
-  const fillParsed = parseRgba(fillRaw)
-  if (!fillParsed || fillRaw === 'none') {
-    fill = 'none'
+  let stroke: string
+  let strokeWidth: string
+  let dash: string
+  if (rough) {
+    ;({ fill, stroke, strokeWidth, dash } = rough)
   } else {
-    const opacity = Number.parseFloat(cs.fillOpacity || '1')
-    const alpha = Math.min(1, Math.max(0, fillParsed.alpha * (Number.isNaN(opacity) ? 1 : opacity)))
-    if (alpha === 0) fill = 'none'
-    else if (alpha < 1)
-      fill = `${fillParsed.hex}${Math.round(alpha * 255)
-        .toString(16)
-        .padStart(2, '0')}`
-    else fill = fillParsed.hex
+    const cs = getComputedStyle(shape as Element)
+    const fillRaw = cs.fill.trim().toLowerCase()
+    const fillParsed = parseRgba(fillRaw)
+    if (!fillParsed || fillRaw === 'none') {
+      fill = 'none'
+    } else {
+      const opacity = Number.parseFloat(cs.fillOpacity || '1')
+      const alpha = Math.min(
+        1,
+        Math.max(0, fillParsed.alpha * (Number.isNaN(opacity) ? 1 : opacity))
+      )
+      fill = alpha === 0 ? 'none' : hexWithAlpha(fillParsed.hex, alpha)
+    }
+    const strokeParsed = parseRgba(cs.stroke)
+    stroke = strokeParsed && strokeParsed.alpha > 0 ? strokeParsed.hex : 'none'
+    strokeWidth = cs.strokeWidth
+    dash = cs.strokeDasharray
   }
-  const strokeParsed = parseRgba(cs.stroke)
-  const stroke = strokeParsed && strokeParsed.alpha > 0 ? strokeParsed.hex : 'none'
   const label = nodeEl.querySelector('.nodeLabel, .label')
   let color: string | undefined
   if (label) color = cssColorToHex(getComputedStyle(label).color)
@@ -108,8 +166,8 @@ export function readEffectiveNodeStyle(
   return {
     fill,
     stroke,
-    'stroke-width': cs.strokeWidth,
-    'stroke-dasharray': cs.strokeDasharray,
+    'stroke-width': strokeWidth,
+    'stroke-dasharray': dash,
     color
   }
 }
