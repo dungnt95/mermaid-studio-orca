@@ -235,9 +235,10 @@ try {
     await sleep(600)
     await flush(page)
     const t = await fileText(page)
-    check(/^mermaid-studio-layout:/m.test(t), 'manual: file has mermaid-studio-layout frontmatter line')
+    check(/\n%% studio-layout: v2;[^\n]*\n?$/.test(t), 'manual: file ends with the %% studio-layout comment')
+    check(!t.startsWith('---'), 'manual: frontmatter untouched')
     const editorText = await page.locator('.cm-content').innerText()
-    check(!editorText.includes('mermaid-studio-layout'), 'manual: editor hides layout line')
+    check(!editorText.includes('studio-layout'), 'manual: editor hides layout comment')
     const moved = await page.locator('[data-node-id="B"]').boundingBox()
     check(Math.abs(moved.x - b.x) > 20 || Math.abs(moved.y - b.y) > 20, 'manual: node moved by drag')
     await page.screenshot({ path: join(outDir, 'manual-dragged.png') })
@@ -332,7 +333,8 @@ try {
     await typeAtEnd(page, '\n  C --> D')
     await flush(page)
     const t = await fileText(page)
-    check(/mermaid-studio-layout:.*"C"/.test(t), 'manual-open: seeded position persisted with the next real edit')
+    check(/\n%% studio-layout: v2;.*[=;]C:-?\d+,-?\d+/.test(t), 'manual-open: seeded position persisted as comment with the next real edit')
+    check(!t.includes('mermaid-studio-layout'), 'manual-open: legacy frontmatter line migrated away')
     return page
   })
 

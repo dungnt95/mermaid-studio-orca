@@ -14,8 +14,8 @@ export async function createHost(fileKind: FileKind): Promise<StudioHost> {
 
   let lastMergeConflicted = false
   const session = await orca.document.session<DocValue>({
-    decode: (c) => (c.kind === 'text' ? splitEmbeddedLayout(c.text) : { text: '', layout: null }),
-    encode: (v) => ({ kind: 'text', text: joinEmbeddedLayout(v) }),
+    decode: (c) => (c.kind === 'text' ? splitEmbeddedLayout(c.text, fileKind) : { text: '', layout: null }),
+    encode: (v) => ({ kind: 'text', text: joinEmbeddedLayout(v, fileKind) }),
     merge: (b, o, m) => {
       const r = mergeDocValues(b, o, m)
       lastMergeConflicted = r.conflicted

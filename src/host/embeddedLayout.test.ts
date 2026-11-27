@@ -1,94 +1,215 @@
-import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { createLayoutBlock, type LayoutSidecar } from '../core/layout/sidecar'
-import { joinEmbeddedLayout, LAYOUT_KEY, splitEmbeddedLayout } from './embeddedLayout'
+import { hashContent } from '../core/fence'
+import { createLayoutBlock, serializeSidecar, type LayoutSidecar } from '../core/layout/sidecar'
+import { joinEmbeddedLayout, splitEmbeddedLayout } from './embeddedLayout'
+import { mergeDocValues } from './merge'
 
-function layoutOf(x = 10): LayoutSidecar {
-  const block = createLayoutBlock({ index: 0, hash: 'abc' }, 'manual')
-  block.nodes = { A: { x, y: 20 } }
-  return { version: 1, blocks: [block] }
+const FLOW = 'flowchart TD\n  A --> B\n'
+
+function layoutFor(
+  blocks: {
+    index: number
+    text: string
+    pos: Record<string, { x: number; y: number; w?: number; h?: number }>
+  }[],
+  mode: 'manual' | 'auto' = 'manual'
+): LayoutSidecar {
+  return {
+    version: 1,
+    blocks: blocks.map((b) => {
+      const block = createLayoutBlock({ index: b.index, hash: hashContent(b.text) }, mode)
+      block.nodes = b.pos
+      return block
+    })
+  }
 }
 
-describe('embeddedLayout', () => {
-  it('passes through text without frontmatter', () => {
-    const text = 'flowchart TD\n  A --> B\n'
-    expect(splitEmbeddedLayout(text)).toEqual({ text, layout: null })
-    expect(joinEmbeddedLayout({ text, layout: null })).toBe(text)
-    expect(joinEmbeddedLayout({ text, layout: { version: 1, blocks: [] } })).toBe(text)
+describe('.mmd', () => {
+  it('passes through text without layout', () => {
+    expect(splitEmbeddedLayout(FLOW, 'mermaid')).toEqual({ text: FLOW, layout: null })
+    expect(joinEmbeddedLayout({ text: FLOW, layout: null }, 'mermaid')).toBe(FLOW)
+    expect(joinEmbeddedLayout({ text: FLOW, layout: { version: 1, blocks: [] } }, 'mermaid')).toBe(
+      FLOW
+    )
   })
 
-  it('prepends frontmatter when joining', () => {
-    const out = joinEmbeddedLayout({ text: 'flowchart TD\n', layout: layoutOf() })
-    expect(out.startsWith(`---\n${LAYOUT_KEY}: {`)).toBe(true)
-    expect(out.endsWith('\n---\nflowchart TD\n')).toBe(true)
-    expect(out.split('\n')[1]).not.toContain('\n')
+  it('writes one trailing comment, leaves frontmatter alone, and round-trips', () => {
+    const text = `---\nconfig:\n  theme: dark\n---\n${FLOW}`
+    const layout = layoutFor([
+      { index: 0, text, pos: { A: { x: 10, y: 20 }, B: { x: 30, y: 40, w: 90, h: 50 } } }
+    ])
+    const file = joinEmbeddedLayout({ text, layout }, 'mermaid')
+    expect(file).toBe(`${text}%% studio-layout: v2;n=A:10,20;B:30,40,90x50\n`)
+    expect(file).not.toContain('mermaid-studio-layout')
+    expect(splitEmbeddedLayout(file, 'mermaid')).toEqual({ text, layout })
+    expect(joinEmbeddedLayout(splitEmbeddedLayout(file, 'mermaid'), 'mermaid')).toBe(file)
   })
 
-  it('appends to existing config frontmatter and restores it on split', () => {
-    const text = '---\nconfig:\n  theme: dark\n---\nflowchart TD\n'
-    const joined = joinEmbeddedLayout({ text, layout: layoutOf() })
-    const lines = joined.split('\n')
-    expect(lines[3]).toMatch(new RegExp(`^${LAYOUT_KEY}: `))
-    expect(lines[4]).toBe('---')
-    expect(splitEmbeddedLayout(joined)).toEqual({ text, layout: layoutOf() })
+  it('keeps user %% comments and a missing trailing newline', () => {
+    const text = 'flowchart TD\n%% note\n  A --> B'
+    const layout = layoutFor([{ index: 0, text, pos: { A: { x: 1, y: 2 } } }])
+    const file = joinEmbeddedLayout({ text, layout }, 'mermaid')
+    expect(file).toBe(`${text}\n%% studio-layout: v2;n=A:1,2`)
+    expect(splitEmbeddedLayout(file, 'mermaid').text).toBe(text)
   })
 
-  it('handles markdown files with frontmatter', () => {
-    const text = '---\ntitle: Doc\n---\n# Hi\n\n```mermaid\nflowchart TD\n```\n'
-    const joined = joinEmbeddedLayout({ text, layout: layoutOf() })
-    expect(splitEmbeddedLayout(joined)).toEqual({ text, layout: layoutOf() })
+  it('does not duplicate an existing comment when joining again', () => {
+    const layout = layoutFor([{ index: 0, text: FLOW, pos: { A: { x: 1, y: 2 } } }])
+    const once = joinEmbeddedLayout({ text: FLOW, layout }, 'mermaid')
+    const twice = joinEmbeddedLayout({ text: once, layout }, 'mermaid')
+    expect(twice.match(/studio-layout/g)).toHaveLength(1)
+  })
+
+  it('records auto mode with kept positions', () => {
+    const layout = layoutFor([{ index: 0, text: FLOW, pos: { A: { x: 1, y: 2 } } }], 'auto')
+    const file = joinEmbeddedLayout({ text: FLOW, layout }, 'mermaid')
+    expect(file).toBe(`${FLOW}%% studio-layout: v2;m=auto;n=A:1,2\n`)
+    expect(splitEmbeddedLayout(file, 'mermaid').layout?.blocks[0].mode).toBe('auto')
+  })
+
+  it('writes nothing for auto mode without positions and for non-flowcharts', () => {
+    const empty = layoutFor([{ index: 0, text: FLOW, pos: {} }], 'auto')
+    expect(joinEmbeddedLayout({ text: FLOW, layout: empty }, 'mermaid')).toBe(FLOW)
+    const seq = 'sequenceDiagram\n  A->>B: hi\n'
+    const l = layoutFor([{ index: 0, text: seq, pos: { A: { x: 1, y: 2 } } }])
+    expect(joinEmbeddedLayout({ text: seq, layout: l }, 'mermaid')).toBe(seq)
+  })
+
+  it('keeps an undecodable comment in the text', () => {
+    const file = `${FLOW}%% studio-layout: v9;whatever\n`
+    expect(splitEmbeddedLayout(file, 'mermaid')).toEqual({ text: file, layout: null })
+  })
+
+  it('follows edited text by node overlap (renderer keys may be stale)', () => {
+    const layout = layoutFor([
+      { index: 0, text: FLOW, pos: { A: { x: 1, y: 2 }, B: { x: 3, y: 4 } } }
+    ])
+    const edited = 'flowchart TD\n  A --> B\n  B --> C\n'
+    expect(joinEmbeddedLayout({ text: edited, layout }, 'mermaid')).toBe(
+      `${edited}%% studio-layout: v2;n=A:1,2;B:3,4\n`
+    )
+  })
+})
+
+const D1 = 'flowchart LR\n  A --> B'
+const D2 = 'flowchart TD\n  X --> Y'
+const MD = (a = D1, b = D2): string =>
+  `# Doc\n\n\`\`\`mermaid\n${a}\n\`\`\`\n\ntext\n\n\`\`\`mermaid\n${b}\n\`\`\`\n`
+
+describe('.md', () => {
+  const two = (): LayoutSidecar =>
+    layoutFor([
+      { index: 0, text: D1, pos: { A: { x: 1, y: 2 } } },
+      { index: 1, text: D2, pos: { X: { x: 5, y: 6 } } }
+    ])
+
+  it('puts the comment inside each fence and round-trips', () => {
+    const file = joinEmbeddedLayout({ text: MD(), layout: two() }, 'markdown')
+    expect(file).toBe(
+      MD(`${D1}\n%% studio-layout: v2;n=A:1,2`, `${D2}\n%% studio-layout: v2;n=X:5,6`)
+    )
+    expect(splitEmbeddedLayout(file, 'markdown')).toEqual({ text: MD(), layout: two() })
+  })
+
+  it('only the second block can carry a layout', () => {
+    const layout = layoutFor([{ index: 1, text: D2, pos: { X: { x: 5, y: 6 } } }])
+    const file = joinEmbeddedLayout({ text: MD(), layout }, 'markdown')
+    expect(file).toBe(MD(D1, `${D2}\n%% studio-layout: v2;n=X:5,6`))
+    expect(splitEmbeddedLayout(file, 'markdown').layout?.blocks.map((b) => b.key.index)).toEqual([
+      1
+    ])
+  })
+
+  it('preserves indented and blockquote fences', () => {
+    const text = `> [!note]\n> \`\`\`mermaid\n> ${D1.replace('\n', '\n> ')}\n> \`\`\`\n\n- item\n  \`\`\`mermaid\n  ${D2.replace('\n', '\n  ')}\n  \`\`\`\n`
+    const layout = layoutFor([
+      { index: 0, text: D1, pos: { A: { x: 1, y: 2 } } },
+      { index: 1, text: D2, pos: { X: { x: 5, y: 6 } } }
+    ])
+    const file = joinEmbeddedLayout({ text, layout }, 'markdown')
+    expect(file).toContain('> %% studio-layout: v2;n=A:1,2\n> ```')
+    expect(file).toContain('  %% studio-layout: v2;n=X:5,6\n  ```')
+    expect(splitEmbeddedLayout(file, 'markdown')).toEqual({ text, layout })
   })
 
   it('preserves CRLF', () => {
-    const text = '---\r\ntitle: x\r\n---\r\nflowchart TD\r\n'
-    const joined = joinEmbeddedLayout({ text, layout: layoutOf() })
-    expect(joined.replace(/\r\n/g, '')).not.toContain('\n')
-    expect(splitEmbeddedLayout(joined)).toEqual({ text, layout: layoutOf() })
-    const plain = 'flowchart TD\r\n  A --> B\r\n'
-    const j2 = joinEmbeddedLayout({ text: plain, layout: layoutOf() })
-    expect(j2.startsWith('---\r\n')).toBe(true)
-    expect(splitEmbeddedLayout(j2)).toEqual({ text: plain, layout: layoutOf() })
+    const text = MD().replace(/\n/g, '\r\n')
+    const file = joinEmbeddedLayout({ text, layout: two() }, 'markdown')
+    expect(file.replace(/\r\n/g, '')).not.toContain('\n')
+    expect(splitEmbeddedLayout(file, 'markdown')).toEqual({ text, layout: two() })
   })
 
-  it('keeps an invalid layout line untouched', () => {
-    const file = `---\n${LAYOUT_KEY}: {not json\n---\nflowchart TD\n`
-    expect(splitEmbeddedLayout(file)).toEqual({ text: file, layout: null })
-    const wrong = `---\n${LAYOUT_KEY}: {"version":2,"blocks":[]}\n---\nx\n`
-    expect(splitEmbeddedLayout(wrong)).toEqual({ text: wrong, layout: null })
+  it('handles a file that does not end with a newline and other fences', () => {
+    const text = `\`\`\`js\n%% studio-layout: v2\n\`\`\`\n\n\`\`\`mermaid\n${D1}\n\`\`\``
+    const layout = layoutFor([{ index: 0, text: D1, pos: { A: { x: 1, y: 2 } } }])
+    const file = joinEmbeddedLayout({ text, layout }, 'markdown')
+    expect(file.endsWith(`${D1}\n%% studio-layout: v2;n=A:1,2\n\`\`\``)).toBe(true)
+    expect(splitEmbeddedLayout(file, 'markdown')).toEqual({ text, layout })
+  })
+})
+
+describe('migration from frontmatter', () => {
+  const old = (sidecar: LayoutSidecar): string =>
+    `mermaid-studio-layout: ${JSON.stringify(JSON.parse(serializeSidecar(sidecar)))}`
+
+  it('.mmd: reads the old line, hides it, and the next write emits only the comment', () => {
+    const layout = layoutFor([{ index: 0, text: FLOW, pos: { A: { x: 1, y: 2 } } }])
+    const file = `---\n${old(layout)}\n---\n${FLOW}`
+    const v = splitEmbeddedLayout(file, 'mermaid')
+    expect(v.text).toBe(FLOW)
+    expect(v.layout).toEqual(layout)
+    expect(joinEmbeddedLayout(v, 'mermaid')).toBe(`${FLOW}%% studio-layout: v2;n=A:1,2\n`)
   })
 
-  it('drops the frontmatter when only the layout line was in it', () => {
-    const file = joinEmbeddedLayout({ text: 'flowchart TD\n', layout: layoutOf() })
-    expect(splitEmbeddedLayout(file).text).toBe('flowchart TD\n')
-    expect(splitEmbeddedLayout(file).layout).toEqual(layoutOf())
+  it('.mmd: keeps other frontmatter keys', () => {
+    const layout = layoutFor([{ index: 0, text: FLOW, pos: { A: { x: 1, y: 2 } } }])
+    const file = `---\nconfig:\n  theme: dark\n${old(layout)}\n---\n${FLOW}`
+    const v = splitEmbeddedLayout(file, 'mermaid')
+    expect(v.text).toBe(`---\nconfig:\n  theme: dark\n---\n${FLOW}`)
+    expect(joinEmbeddedLayout(v, 'mermaid')).toBe(`${v.text}%% studio-layout: v2;n=A:1,2\n`)
   })
 
-  it('roundtrips: split(join(v)) = v and join(split(f)) = f', () => {
-    const line = fc
-      .stringMatching(/^[a-zA-Z0-9 :#>_-]{0,20}$/)
-      .filter((l) => !l.startsWith(LAYOUT_KEY))
-    const body = fc.array(line, { maxLength: 6 }).map((ls) => ls.join('\n'))
-    const front = fc
-      .array(
-        line.filter((l) => l.trim() !== '' && !l.startsWith('---')),
-        { minLength: 1, maxLength: 3 }
+  it('.md: migrates every block, even with stale hashes, and drops empty frontmatter', () => {
+    const legacy = layoutFor([
+      { index: 0, text: D1, pos: { A: { x: 1, y: 2 }, B: { x: 3, y: 4 } } },
+      { index: 1, text: 'stale', pos: { X: { x: 5, y: 6 }, Y: { x: 7, y: 8, w: 40, h: 30 } } }
+    ])
+    const file = `---\n${old(legacy)}\n---\n${MD()}`
+    const v = splitEmbeddedLayout(file, 'markdown')
+    expect(v.text).toBe(MD())
+    expect(joinEmbeddedLayout(v, 'markdown')).toBe(
+      MD(
+        `${D1}\n%% studio-layout: v2;n=A:1,2;B:3,4`,
+        `${D2}\n%% studio-layout: v2;n=X:5,6;Y:7,8,40x30`
       )
-      .map((ls) => `---\n${ls.join('\n')}\n---\n`)
-    const text = fc.oneof(
-      body,
-      fc.tuple(front, body).map(([f, b]) => f + b)
     )
-    const layout = fc.oneof(
-      fc.constant(null),
-      fc.integer({ min: -1000, max: 1000 }).map((x) => layoutOf(x))
+  })
+
+  it('a comment wins over a stale legacy block for the same diagram', () => {
+    const legacy = layoutFor([{ index: 0, text: FLOW, pos: { A: { x: 9, y: 9 } } }])
+    const file = `---\n${old(legacy)}\n---\n${FLOW}%% studio-layout: v2;n=A:1,2\n`
+    const v = splitEmbeddedLayout(file, 'mermaid')
+    expect(v.layout?.blocks).toHaveLength(1)
+    expect(v.layout?.blocks[0].nodes).toEqual({ A: { x: 1, y: 2 } })
+  })
+})
+
+describe('merge with outside edits', () => {
+  it('merges stripped text; local drag keeps its layout', () => {
+    const L = (x: number): LayoutSidecar =>
+      layoutFor([{ index: 0, text: 'x', pos: { A: { x, y: 0 } } }])
+    const baseFile = joinEmbeddedLayout({ text: 'a\nb\nc\nd\ne\n', layout: L(1) }, 'mermaid')
+    const base = splitEmbeddedLayout(baseFile, 'mermaid')
+    const outside = splitEmbeddedLayout(
+      joinEmbeddedLayout({ text: 'A\nb\nc\nd\ne\n', layout: L(2) }, 'mermaid'),
+      'mermaid'
     )
-    fc.assert(
-      fc.property(text, layout, (t, l) => {
-        const v = { text: t, layout: l }
-        const file = joinEmbeddedLayout(v)
-        expect(splitEmbeddedLayout(file)).toEqual(v)
-        expect(joinEmbeddedLayout(splitEmbeddedLayout(file))).toBe(file)
-      })
-    )
+    const mine = { text: 'a\nb\nc\nd\nE\n', layout: base.layout }
+    const r = mergeDocValues(base, outside, mine)
+    expect(r.value.text).toBe('A\nb\nc\nd\nE\n')
+    expect(r.conflicted).toBe(false)
+    expect(r.value.layout).toEqual(outside.layout)
+    const dragged = mergeDocValues(base, outside, { ...mine, layout: L(7) })
+    expect(dragged.value.layout).toEqual(L(7))
   })
 })

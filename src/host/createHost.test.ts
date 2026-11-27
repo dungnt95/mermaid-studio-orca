@@ -2,11 +2,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createLayoutBlock, type LayoutSidecar } from '../core/layout/sidecar'
 import { createHost } from './createHost'
-import { LAYOUT_KEY } from './embeddedLayout'
+
+const FLOW = 'flowchart TD\n  A --> B\n'
 
 function layout(): LayoutSidecar {
   const block = createLayoutBlock({ index: 0, hash: 'h' }, 'manual')
-  block.nodes = { A: { x: 1, y: 2 } }
+  block.nodes = { A: { x: 1, y: 2 }, B: { x: 3, y: 4 } }
   return { version: 1, blocks: [block] }
 }
 
@@ -26,16 +27,16 @@ describe('dev host', () => {
     expect(document.documentElement.classList.contains('light')).toBe(true)
   })
 
-  it('writes the layout line after flush', async () => {
+  it('writes the layout comment after flush', async () => {
     const host = await createHost('mermaid')
     expect(host.kind).toBe('dev')
-    host.change({ text: 'x\n', layout: layout() })
+    host.change({ text: FLOW, layout: layout() })
     expect(window.__studioDev!.getFileText()).toBe('a\nb\nc\nd\ne\n')
     await host.flush()
-    expect(window.__studioDev!.getFileText()).toContain(`${LAYOUT_KEY}: {`)
-    host.change({ text: 'y\n', layout: layout() })
+    expect(window.__studioDev!.getFileText()).toBe(`${FLOW}%% studio-layout: v2;n=A:1,2;B:3,4\n`)
+    host.change({ text: 'flowchart TD\n  A --> B\n  B --> A\n', layout: layout() })
     vi.advanceTimersByTime(250)
-    expect(window.__studioDev!.getFileText()).toMatch(/y\n$/)
+    expect(window.__studioDev!.getFileText()).toMatch(/%% studio-layout: v2;n=A:1,2;B:3,4\n$/)
   })
 
   it('merges an outside write with the pending draft', async () => {

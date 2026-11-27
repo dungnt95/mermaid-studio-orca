@@ -295,7 +295,7 @@ export function LayoutModeToggle({
       label: 'Manual',
       icon: 'manual',
       title:
-        'Manual: you place each node by hand. Positions are stored in the file frontmatter; other Mermaid viewers still lay the diagram out themselves.'
+        'Manual: you place each node by hand. Positions are saved in the diagram as a %% comment; other Mermaid viewers still lay the diagram out themselves.'
     }
   ]
   return (

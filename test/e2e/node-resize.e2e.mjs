@@ -126,7 +126,7 @@ try {
     let txt = await fileText(page)
     check(
       `[${scheme}] file text stores size`,
-      /"D":\{[^}]*"w":\d+[^}]*"h":\d+/.test(txt),
+      /[=;]D:-?\d+,-?\d+,\d+x\d+/.test(txt),
       txt.match(/"D":\{[^}]*\}/)?.[0]
     )
     if (shots) await page.screenshot({ path: `${shots}/resize-${scheme}-corner.png` })
@@ -145,7 +145,7 @@ try {
       const t2 = await fileText(page)
       check(
         '[auto] ONE undo returns to Auto (size gone)',
-        autoOn === 'true' && !/"w":/.test(t2),
+        autoOn === 'true' && !/,\d+x\d+/.test(t2),
         `autoPressed=${autoOn}`
       )
       await page.close()
@@ -186,7 +186,7 @@ try {
     await page.getByRole('button', { name: 'Reset size' }).click()
     await page.waitForTimeout(500)
     txt = await fileText(page)
-    check(`[${scheme}] Reset size removes it from the file`, !/"D":\{[^}]*"w":/.test(txt))
+    check(`[${scheme}] Reset size removes it from the file`, !/[=;]D:-?\d+,-?\d+,\d+x\d+/.test(txt))
     const reset = await bbox(page, 'D')
     const rb1 = await nodeBox(page, 'D')
     check(

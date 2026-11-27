@@ -6,8 +6,9 @@ export type FileKind = 'mermaid' | 'markdown'
 
 /**
  * The document as the app sees it: the file text with the embedded layout line removed, plus
- * the parsed layout (the former `<file>.mermaid-layout.json` sidecar, now stored in the file's
- * own YAML frontmatter under `mermaid-studio-layout`). `layout` is null when the file has none.
+ * the parsed layout (the former `<file>.mermaid-layout.json` sidecar, now stored as a
+ * `%% studio-layout: …` comment on the last line of each diagram; see layoutComment.ts).
+ * `layout` is null when the file has none.
  */
 export type DocValue = {
   text: string

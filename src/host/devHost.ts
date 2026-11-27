@@ -40,7 +40,7 @@ export function createDevHost(fileKind: FileKind): StudioHost {
       : fileKind === 'mermaid'
         ? DEFAULT_MERMAID
         : DEFAULT_MARKDOWN
-  const initial = splitEmbeddedLayout(fileText)
+  const initial = splitEmbeddedLayout(fileText, fileKind)
   let base: DocValue = initial
   let draft: DocValue | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -67,14 +67,14 @@ export function createDevHost(fileKind: FileKind): StudioHost {
     timer = null
     if (!draft) return
     base = draft
-    fileText = joinEmbeddedLayout(draft)
+    fileText = joinEmbeddedLayout(draft, fileKind)
     draft = null
   }
 
   const flush = async (): Promise<void> => commit()
 
   const replaceFromOutside = (text: string): void => {
-    const outside = splitEmbeddedLayout(text)
+    const outside = splitEmbeddedLayout(text, fileKind)
     let value = outside
     let conflicted = false
     if (draft) {
@@ -84,7 +84,7 @@ export function createDevHost(fileKind: FileKind): StudioHost {
       draft = null
       if (timer) clearTimeout(timer)
       timer = null
-      fileText = joinEmbeddedLayout(value)
+      fileText = joinEmbeddedLayout(value, fileKind)
     } else {
       fileText = text
     }

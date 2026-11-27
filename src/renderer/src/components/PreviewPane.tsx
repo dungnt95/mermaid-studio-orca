@@ -802,7 +802,7 @@ export function PreviewPane({
         })()}
         {hasValidSvg && isFlowchartKind(diagramKind) && layoutMode === 'manual' && (
           <div className="manual-info-chip" data-testid="manual-layout-chip">
-            Manual layout · saved in frontmatter · GitHub/Obsidian show Auto
+            Manual layout · saved in the diagram as a comment · GitHub/Obsidian show Auto
           </div>
         )}
         {!hasValidSvg && !text.trim() && (
