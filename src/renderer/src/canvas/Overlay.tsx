@@ -43,6 +43,7 @@ import {
   type RectLike
 } from './groupMove'
 import { relayoutMembers } from './subgraphLayout'
+import { resizeBox, type ResizeBox, type ResizeHandle } from './resizeMath'
 import {
   buildOpContext,
   dispatchPatches,
@@ -122,6 +123,15 @@ export interface OverlayProps {
   /** Called when a node drag finishes in Manual mode with its final SVG-space center. */
   onCommitNodeDrag?: (nodeId: string, position: { x: number; y: number }) => void
   /**
+   * Called when a resize handle drag ends: the node's new centre and size in root-SVG space, or
+   * `null` to reset it to its natural size. ONE undoable step; in Auto layout the host first
+   * switches to Manual seeded from the rendered positions.
+   */
+  onCommitNodeResize?: (
+    nodeId: string,
+    box: { x: number; y: number; w: number; h: number } | null
+  ) => void
+  /**
    * Called when several nodes move together (multi-selection, subgraph, arrow nudge): ids plus the
    * shared SVG-space delta, committed as ONE undoable step. In Auto layout the host first switches
    * to Manual seeded with the rendered positions.
@@ -144,6 +154,39 @@ export interface OverlayProps {
     deletedNodeIds: string[]
     renamedNodeIds: Record<string, string>
   }) => readonly StateEffect<unknown>[]
+}
+
+interface ResizeDragState {
+  nodeId: string
+  handle: ResizeHandle
+  startClientX: number
+  startClientY: number
+  invMatrix: { a: number; b: number; c: number; d: number }
+  start: ResizeBox
+  minW: number
+  minH: number
+  /** Circles resize uniformly. */
+  lockAspect: boolean
+  nodeEl: Element
+  origTransform: string
+  /** Wraps the non-label children so the live preview can scale them. */
+  wrap: SVGGElement
+  moved: boolean
+  fromCenter: boolean
+  /** Screen box of the node before the drag (anchor reference). */
+  startBox: Box
+  current: ResizeBox
+  edges: Array<{
+    fromId: string
+    toId: string
+    otherId: string
+    pathEl: Element
+    origPathD: string
+    origPathTransform: string
+    labelEl: Element | null
+    origLabelTransform: string
+    other: { x: number; y: number; hw: number; hh: number }
+  }>
 }
 
 interface DragMoveState {
@@ -356,6 +399,8 @@ interface DragConnectState {
 interface AnchorSnapshot {
   nodeId: string
   beforeCenter: { cx: number; cy: number }
+  /** Which point of the node's box `beforeCenter` is (0..1 each); default = the centre. */
+  frac?: { fx: number; fy: number }
   prevLocated: LocateResult | null
 }
 
@@ -413,6 +458,50 @@ function handleCoords(box: Box, side: HandleSide): { x: number; y: number } {
       return { x: box.x, y: box.cy }
   }
 }
+
+const CIRCLE_SHAPES = new Set([
+  'circle',
+  'circ',
+  'dbl-circ',
+  'sm-circ',
+  'fr-circ',
+  'f-circ',
+  'cross-circ'
+])
+const MIN_NODE_W = 48
+const MIN_NODE_H = 28
+
+/**
+ * Smallest size (root-SVG units) the label still fits: its current text box plus padding (diamonds
+ * need room for the corners), never below a floor. The renderer clamps again, so this only bounds
+ * the live preview.
+ */
+function minNodeSize(nodeEl: Element, shape: string): { w: number; h: number } {
+  let labelW = 0
+  let labelH = 0
+  const label = nodeEl.querySelector('.label') as Partial<SVGGraphicsElement> | null
+  if (label && typeof label.getBBox === 'function') {
+    try {
+      const bb = label.getBBox()
+      labelW = bb.width
+      labelH = bb.height
+    } catch {
+      // getBBox is unavailable in headless environments; use the floors.
+    }
+  }
+  const text = nodeEl.querySelector('.label')?.textContent?.trim() ?? ''
+  const longest = text.split(/\s+/).reduce((m, w) => Math.max(m, w.length), 0)
+  // One line: the widest word's share of the text box; wrapped: the floor.
+  const wordW = labelH > 0 && labelH < 28 && text.length > 0 ? (labelW * longest) / text.length : 0
+  const factor = shape === 'diam' ? 1.6 : CIRCLE_SHAPES.has(shape) ? 1.3 : 1
+  const w = Math.max(MIN_NODE_W, (wordW + 16) * factor)
+  const h = Math.max(MIN_NODE_H, labelH > 0 && labelH < 28 ? (labelH + 12) * factor : 0)
+  return CIRCLE_SHAPES.has(shape) ? { w: Math.max(w, h), h: Math.max(w, h) } : { w, h }
+}
+
+const RESIZE_EDGE_ZONE = 8
+const RESIZE_CORNERS: readonly ResizeHandle[] = ['tl', 'tr', 'bl', 'br']
+const RESIZE_EDGES: readonly ResizeHandle[] = ['t', 'r', 'b', 'l']
 
 const ADD_SIDES: readonly HandleSide[] = ['top', 'right', 'bottom', 'left']
 const ADD_BTN_OFFSET = 22
@@ -509,6 +598,7 @@ export function Overlay({
   layoutMode = 'auto',
   manualPositions,
   onCommitNodeDrag,
+  onCommitNodeResize,
   onCommitNodesMove,
   onNodesDeleted,
   layoutForText,
@@ -525,6 +615,7 @@ export function Overlay({
   const [dragConnect, setDragConnect] = useState<DragConnectState | null>(null)
   const [connectFromId, setConnectFromId] = useState<string | null>(null)
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null)
+  const [resizingId, setResizingId] = useState<string | null>(null)
   const [opError, setOpError] = useState<string | null>(null)
   const [resizeTick, setResizeTick] = useState(0)
   const [prevBeforeDb, setPrevBeforeDb] = useState(beforeDb)
@@ -550,6 +641,7 @@ export function Overlay({
   const overlayRef = useRef<HTMLDivElement>(null)
   const suppressNextClickRef = useRef(false)
   const dragMoveRef = useRef<DragMoveState | null>(null)
+  const resizeDragRef = useRef<ResizeDragState | null>(null)
   const [marquee, setMarquee] = useState<RectLike | null>(null)
   const [marqueeActive, setMarqueeActive] = useState(false)
   const marqueeRef = useRef<{
@@ -694,7 +786,12 @@ export function Overlay({
     const el = located.nodes.get(anchor.nodeId)
     if (el) {
       const afterBox = bbox(el, containerEl)
-      const delta = computeAnchorPanDelta(anchor.beforeCenter, afterBox, scale)
+      const f = anchor.frac ?? { fx: 0.5, fy: 0.5 }
+      const delta = computeAnchorPanDelta(
+        anchor.beforeCenter,
+        { cx: afterBox.x + f.fx * afterBox.width, cy: afterBox.y + f.fy * afterBox.height },
+        scale
+      )
       dx = delta.dx
       dy = delta.dy
     }
@@ -1720,6 +1817,126 @@ export function Overlay({
     }
   }, [draggingNodeId, layoutMode, onCommitNodeDrag, onCommitNodesMove, updateSelection])
 
+  // Live resize of the selected node (no re-render per frame; the commit re-renders once)
+  useEffect(() => {
+    if (!resizingId) return
+
+    const unwrap = (st: ResizeDragState): void => {
+      while (st.wrap.firstChild) st.nodeEl.appendChild(st.wrap.firstChild)
+      st.wrap.remove()
+      if (st.origTransform) st.nodeEl.setAttribute('transform', st.origTransform)
+      else st.nodeEl.removeAttribute('transform')
+      for (const edge of st.edges) {
+        if (edge.origPathD) edge.pathEl.setAttribute('d', edge.origPathD)
+        if (edge.origPathTransform) edge.pathEl.setAttribute('transform', edge.origPathTransform)
+        else edge.pathEl.removeAttribute('transform')
+        if (edge.labelEl) {
+          if (edge.origLabelTransform)
+            edge.labelEl.setAttribute('transform', edge.origLabelTransform)
+          else edge.labelEl.removeAttribute('transform')
+        }
+      }
+    }
+
+    const onPointerMove = (e: PointerEvent): void => {
+      const st = resizeDragRef.current
+      if (!st) return
+      const screenDx = e.clientX - st.startClientX
+      const screenDy = e.clientY - st.startClientY
+      if (!st.moved && Math.hypot(screenDx, screenDy) < 3) return
+      st.moved = true
+      const dx = st.invMatrix.a * screenDx + st.invMatrix.c * screenDy
+      const dy = st.invMatrix.b * screenDx + st.invMatrix.d * screenDy
+      const box = resizeBox(
+        st.start,
+        st.handle,
+        { dx, dy },
+        {
+          minW: st.minW,
+          minH: st.minH,
+          grid: MANUAL_GRID_SIZE,
+          keepAspect: e.shiftKey || st.lockAspect,
+          fromCenter: e.altKey
+        }
+      )
+      st.current = box
+      st.fromCenter = e.altKey
+      st.wrap.setAttribute('transform', `scale(${box.w / st.start.w} ${box.h / st.start.h})`)
+      st.nodeEl.setAttribute(
+        'transform',
+        `translate(${box.x - st.start.x}, ${box.y - st.start.y}) ${st.origTransform}`.trim()
+      )
+      for (const edge of st.edges) {
+        const mine = { x: box.x, y: box.y, hw: box.w / 2, hh: box.h / 2 }
+        const from = edge.fromId === st.nodeId ? mine : edge.other
+        const to = edge.fromId === st.nodeId ? edge.other : mine
+        const c0 = intersectBoxBoundary(from.x, from.y, from.hw, from.hh, to.x, to.y)
+        const c1 = intersectBoxBoundary(to.x, to.y, to.hw, to.hh, from.x, from.y)
+        edge.pathEl.setAttribute('d', `M ${c0.x} ${c0.y} L ${c1.x} ${c1.y}`)
+        edge.pathEl.removeAttribute('transform')
+        edge.labelEl?.setAttribute(
+          'transform',
+          `translate(${(c0.x + c1.x) / 2}, ${(c0.y + c1.y) / 2})`
+        )
+      }
+      setResizeTick((t) => t + 1)
+    }
+
+    const onPointerUp = (): void => {
+      const st = resizeDragRef.current
+      resizeDragRef.current = null
+      setResizingId(null)
+      if (!st || !st.moved) {
+        if (st) unwrap(st)
+        return
+      }
+      suppressNextClickRef.current = true
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false
+      }, 0)
+      const round = (v: number): number => Math.round(v * 100) / 100
+      const next = {
+        x: round(st.current.x),
+        y: round(st.current.y),
+        w: round(st.current.w),
+        h: round(st.current.h)
+      }
+      const unchanged =
+        next.x === round(st.start.x) &&
+        next.y === round(st.start.y) &&
+        next.w === round(st.start.w) &&
+        next.h === round(st.start.h)
+      // Auto: the host seeds Manual from the RENDERED positions, so drop the live preview first.
+      if (unchanged || layoutMode !== 'manual') {
+        unwrap(st)
+        setResizeTick((t) => t + 1)
+      }
+      if (!unchanged) {
+        // Keep the anchored corner (centre for Alt) at the same SCREEN position after the re-fit.
+        const h = st.handle
+        const fx = st.fromCenter ? 0.5 : h.includes('l') ? 1 : h.includes('r') ? 0 : 0.5
+        const fy = st.fromCenter ? 0.5 : h.includes('t') ? 1 : h.includes('b') ? 0 : 0.5
+        anchorRef.current = {
+          nodeId: st.nodeId,
+          beforeCenter: {
+            cx: st.startBox.x + fx * st.startBox.width,
+            cy: st.startBox.y + fy * st.startBox.height
+          },
+          frac: { fx, fy },
+          prevLocated: located
+        }
+        onCommitNodeResize?.(st.nodeId, next)
+      }
+    }
+
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+    }
+  }, [layoutMode, located, onCommitNodeResize, resizingId])
+
   // Marquee selection: keep the freshest geometry/selection reachable from window listeners.
   const marqueeLatestRef = useRef({ nodeBoxes, clusterBoxes, updateSelection, selection })
   useLayoutEffect(() => {
@@ -2233,10 +2450,98 @@ export function Overlay({
     }
     const known = manualPositions?.[id]
     if (known) return { x: known.x, y: known.y, hw, hh }
+    // Auto: root-SVG centre via the CTM (nodes in subgraphs sit inside translated groups, so their
+    // own `transform` is not root-relative) — the same computation as `seedPositionsFromSvg`.
+    const rootG = (svgRoot?.querySelector('g') ?? svgRoot) as SVGGraphicsElement | null
+    const rootCtm = rootG && typeof rootG.getCTM === 'function' ? rootG.getCTM() : null
+    const nodeCtm = typeof gfx.getCTM === 'function' ? gfx.getCTM() : null
+    if (rootCtm && nodeCtm) {
+      const rel = rootCtm.inverse().multiply(nodeCtm)
+      if (Number.isFinite(rel.e) && Number.isFinite(rel.f)) return { x: rel.e, y: rel.f, hw, hh }
+    }
     const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(
       el.getAttribute('transform') ?? ''
     )
     return m ? { x: Number(m[1]), y: Number(m[2]), hw, hh } : null
+  }
+
+  /** Starts a live resize of the single selected node from `handle`. */
+  const startResize = (handle: ResizeHandle, e: React.PointerEvent): void => {
+    if (!editMode || spacePanning || e.button !== 0) return
+    if (!singleNodeId || !located || !svgRoot || !containerEl) return
+    const nodeEl = located.nodes.get(singleNodeId)
+    const geo = nodeSvgGeometry(singleNodeId)
+    if (!nodeEl || !geo) return
+    e.stopPropagation()
+    e.preventDefault()
+    setOpenMenu(null)
+
+    const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement
+    const ctm = typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
+    const fallbackScale = panzoomTransform.scale > 0 ? panzoomTransform.scale : 1
+    let invMatrix = { a: 1 / fallbackScale, b: 0, c: 0, d: 1 / fallbackScale }
+    if (ctm) {
+      const det = ctm.a * ctm.d - ctm.b * ctm.c
+      if (Math.abs(det) > 1e-6) {
+        invMatrix = { a: ctm.d / det, b: -ctm.b / det, c: -ctm.c / det, d: ctm.a / det }
+      }
+    }
+
+    const shape = normalizeNodeShape(model.nodes.get(singleNodeId)?.shape ?? 'rect')
+    const min = minNodeSize(nodeEl, shape)
+    const start: ResizeBox = { x: geo.x, y: geo.y, w: geo.hw * 2, h: geo.hh * 2 }
+
+    const wrap = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+    for (const child of Array.from(nodeEl.children)) {
+      if (!child.classList.contains('label')) wrap.appendChild(child)
+    }
+    wrap
+      .querySelectorAll('path,rect,polygon,ellipse,circle,line,polyline')
+      .forEach((n) => n.setAttribute('vector-effect', 'non-scaling-stroke'))
+    nodeEl.insertBefore(wrap, nodeEl.firstChild)
+
+    const edges: ResizeDragState['edges'] = []
+    for (const edge of model.edges) {
+      if (edge.from === edge.to || (edge.from !== singleNodeId && edge.to !== singleNodeId))
+        continue
+      const pathEl = located.edgesByIndex.get(edge.index)
+      const otherId = edge.from === singleNodeId ? edge.to : edge.from
+      const other = nodeSvgGeometry(otherId)
+      if (!pathEl || !other) continue
+      const labelEl = located.edgeLabelsByIndex.get(edge.index) ?? null
+      edges.push({
+        fromId: edge.from,
+        toId: edge.to,
+        otherId,
+        pathEl,
+        origPathD: pathEl.getAttribute('d') ?? '',
+        origPathTransform: pathEl.getAttribute('transform') ?? '',
+        labelEl,
+        origLabelTransform: labelEl?.getAttribute('transform') ?? '',
+        other
+      })
+    }
+
+    resizeDragRef.current = {
+      nodeId: singleNodeId,
+      handle,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      invMatrix,
+      start,
+      minW: Math.min(min.w, start.w),
+      minH: Math.min(min.h, start.h),
+      lockAspect: CIRCLE_SHAPES.has(shape),
+      nodeEl,
+      origTransform: nodeEl.getAttribute('transform') ?? '',
+      wrap,
+      moved: false,
+      fromCenter: false,
+      startBox: bbox(nodeEl, containerEl),
+      current: start,
+      edges
+    }
+    setResizingId(singleNodeId)
   }
 
   /** Converts viewport client coordinates to root-SVG-space (the space of manual positions). */
@@ -2932,6 +3237,51 @@ export function Overlay({
           )}
 
           {/* 4 side handles + '+' addNode button on single selected node */}
+          {singleNodeId && singleNodeBox && !inlineEdit && onCommitNodeResize && (
+            <>
+              {RESIZE_EDGES.map((h) => {
+                const horizontal = h === 't' || h === 'b'
+                const z = RESIZE_EDGE_ZONE
+                const inset = z + 2
+                return (
+                  <div
+                    key={`resize-${h}`}
+                    className={`canvas-resize-edge is-${h} panzoom-exclude`}
+                    data-resize-handle={h}
+                    aria-hidden="true"
+                    style={{
+                      left: horizontal
+                        ? singleNodeBox.x + inset
+                        : singleNodeBox.x + (h === 'r' ? singleNodeBox.width : 0) - z / 2,
+                      top: horizontal
+                        ? singleNodeBox.y + (h === 'b' ? singleNodeBox.height : 0) - z / 2
+                        : singleNodeBox.y + inset,
+                      width: horizontal ? Math.max(0, singleNodeBox.width - 2 * inset) : z,
+                      height: horizontal ? z : Math.max(0, singleNodeBox.height - 2 * inset)
+                    }}
+                    onPointerDown={(e) => startResize(h, e)}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                )
+              })}
+              {RESIZE_CORNERS.map((h) => (
+                <button
+                  key={`resize-${h}`}
+                  type="button"
+                  tabIndex={-1}
+                  className={`canvas-resize-corner is-${h} panzoom-exclude`}
+                  data-resize-handle={h}
+                  aria-label={`Resize ${singleNodeId}`}
+                  style={{
+                    left: singleNodeBox.x + (h === 'tr' || h === 'br' ? singleNodeBox.width : 0),
+                    top: singleNodeBox.y + (h === 'bl' || h === 'br' ? singleNodeBox.height : 0)
+                  }}
+                  onPointerDown={(e) => startResize(h, e)}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              ))}
+            </>
+          )}
           {singleNodeId && singleNodeBox && !inlineEdit && (
             <>
               {(['top', 'right', 'bottom', 'left'] as const).map((side) => {
@@ -3261,6 +3611,25 @@ export function Overlay({
                         void executeOp(ops.duplicateNode, { id: nodeId }, { anchorNodeId: nodeId })
                       }
                     }}
+                    onResetSize={
+                      selection.nodes.length === 1 &&
+                      onCommitNodeResize &&
+                      manualPositions?.[selection.nodes[0]]?.w
+                        ? () => {
+                            const id = selection.nodes[0]
+                            const el = located?.nodes.get(id)
+                            if (el && containerEl) {
+                              const box = bbox(el, containerEl)
+                              anchorRef.current = {
+                                nodeId: id,
+                                beforeCenter: { cx: box.cx, cy: box.cy },
+                                prevLocated: located
+                              }
+                            }
+                            onCommitNodeResize(id, null)
+                          }
+                        : undefined
+                    }
                     onShowInCode={revealSelectionInCode}
                     onDelete={() => {
                       void deleteSelected()

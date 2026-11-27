@@ -23,7 +23,10 @@ export function clonePositions(positions: PositionMap): PositionMap {
   const out: PositionMap = {}
   for (const [id, pos] of Object.entries(positions)) {
     if (Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-      out[id] = { x: pos.x, y: pos.y }
+      out[id] =
+        pos.w && pos.h && pos.w > 0 && pos.h > 0
+          ? { x: pos.x, y: pos.y, w: pos.w, h: pos.h }
+          : { x: pos.x, y: pos.y }
     }
   }
   return out
@@ -36,7 +39,7 @@ export function positionsEqual(a: PositionMap, b: PositionMap): boolean {
   for (const k of keysA) {
     const pa = a[k]
     const pb = b[k]
-    if (!pb || pa.x !== pb.x || pa.y !== pb.y) return false
+    if (!pb || pa.x !== pb.x || pa.y !== pb.y || pa.w !== pb.w || pa.h !== pb.h) return false
   }
   return true
 }

@@ -17,6 +17,7 @@ import {
   DuplicateIcon,
   FillColorIcon,
   LinkAddIcon,
+  ResetSizeIcon,
   ShapesIcon,
   ShowInCodeIcon,
   SubgraphFrameIcon,
@@ -54,6 +55,8 @@ export interface NodeToolbarProps {
   onCreateSubgraph: () => void
   onMoveToSubgraph: (subgraphId: string | null) => void
   onDuplicate: () => void
+  /** Present only while the node has a custom size (set by the resize handles). */
+  onResetSize?: () => void
   onShowInCode: () => void
   onDelete: () => void
 }
@@ -79,6 +82,7 @@ export function NodeToolbar({
   onCreateSubgraph,
   onMoveToSubgraph,
   onDuplicate,
+  onResetSize,
   onShowInCode,
   onDelete
 }: NodeToolbarProps): React.JSX.Element {
@@ -311,6 +315,18 @@ export function NodeToolbar({
       >
         <DuplicateIcon />
       </button>
+
+      {onResetSize && isSingle && (
+        <button
+          type="button"
+          className="canvas-tb-btn"
+          aria-label="Reset size"
+          data-tip="Reset size"
+          onClick={onResetSize}
+        >
+          <ResetSizeIcon />
+        </button>
+      )}
 
       <span className="canvas-tb-divider" aria-hidden="true" />
 

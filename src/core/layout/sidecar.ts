@@ -6,6 +6,22 @@ export type LayoutEngine = 'dagre' | 'elk'
 export interface NodePosition {
   x: number
   y: number
+  /** Custom width / height set by resizing (additive; absent = the renderer's natural size). */
+  w?: number
+  h?: number
+}
+
+export function isValidSize(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/** Copies a position, keeping only well-formed optional size fields. */
+function copyPosition(pos: NodePosition): NodePosition {
+  return {
+    x: pos.x === 0 ? 0 : pos.x,
+    y: pos.y === 0 ? 0 : pos.y,
+    ...(isValidSize(pos.w) && isValidSize(pos.h) ? { w: pos.w, h: pos.h } : {})
+  }
 }
 
 export interface OrphanPosition {
@@ -109,10 +125,16 @@ function parseNodeMap(raw: unknown): Record<string, NodePosition> | null {
     const entry = Object.getOwnPropertyDescriptor(raw, key)?.value
     if (!isPlainObject(entry)) continue
     if (!isFiniteNumber(entry.x) || !isFiniteNumber(entry.y)) continue
-    setOwnProperty(out, key, {
-      x: normalizeNumber(entry.x),
-      y: normalizeNumber(entry.y)
-    })
+    setOwnProperty(
+      out,
+      key,
+      copyPosition({
+        x: entry.x,
+        y: entry.y,
+        w: entry.w as number | undefined,
+        h: entry.h as number | undefined
+      })
+    )
   }
   return out
 }
@@ -201,10 +223,7 @@ function normalizeBlockForSerialize(block: LayoutBlock): LayoutBlock {
     index: normalizeIndex(block.key.index),
     hash: String(block.key.hash)
   }
-  const nodes = cloneSortedRecord(block.nodes, (pos) => ({
-    x: normalizeNumber(pos.x),
-    y: normalizeNumber(pos.y)
-  }))
+  const nodes = cloneSortedRecord(block.nodes, copyPosition)
   const orphans = cloneSortedRecord(block.orphans, (pos) => ({
     x: normalizeNumber(pos.x),
     y: normalizeNumber(pos.y),
@@ -322,7 +341,7 @@ export function renameNode(
     if (hasNode) {
       const pos = Object.getOwnPropertyDescriptor(nodes, oldId)?.value as NodePosition
       delete nodes[oldId]
-      setOwnProperty(nodes, newId, { x: pos.x, y: pos.y })
+      setOwnProperty(nodes, newId, copyPosition(pos))
       delete orphans[newId]
     }
     if (hasOrphan) {
@@ -442,10 +461,7 @@ export function setPositions(
   for (const id of Object.keys(positions).sort()) {
     const pos = Object.getOwnPropertyDescriptor(positions, id)?.value as NodePosition | undefined
     if (!pos || !isFiniteNumber(pos.x) || !isFiniteNumber(pos.y)) continue
-    setOwnProperty(sanitizedIncoming, id, {
-      x: normalizeNumber(pos.x),
-      y: normalizeNumber(pos.y)
-    })
+    setOwnProperty(sanitizedIncoming, id, copyPosition(pos))
   }
 
   if (existingIdx === -1) {

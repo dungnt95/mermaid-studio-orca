@@ -526,9 +526,40 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     (nodeId: string, position: { x: number; y: number }) => {
       if (readOnly) return
       const cur = positionsRef.current
-      const next: PositionMap = { ...cur, [nodeId]: { x: position.x, y: position.y } }
+      const next: PositionMap = {
+        ...cur,
+        [nodeId]: { ...cur[nodeId], x: position.x, y: position.y }
+      }
       if (positionsEqual(cur, next)) return
       // The editor's position listener updates state and sidecar.
+      const dispatched = editorRef.current?.setPositions(next, { addToHistory: true })
+      if (!dispatched) {
+        setManualPositions(next)
+        persistSidecar(
+          updateSidecarPositions(
+            sidecarRef.current,
+            blockIndexRef.current,
+            diagramTextRef.current,
+            next,
+            'manual'
+          )
+        )
+      }
+    },
+    [persistSidecar, readOnly, setManualPositions]
+  )
+
+  /** Sets (or with `null` clears) one node's custom size and centre as ONE undo step. */
+  const handleCommitNodeResize = useCallback(
+    (nodeId: string, box: { x: number; y: number; w: number; h: number } | null) => {
+      if (readOnly) return
+      const cur = positionsRef.current
+      const prev = cur[nodeId]
+      if (!prev && !box) return
+      const next: PositionMap = { ...cur }
+      if (box) next[nodeId] = { x: box.x, y: box.y, w: box.w, h: box.h }
+      else if (prev) next[nodeId] = { x: prev.x, y: prev.y }
+      if (positionsEqual(cur, next)) return
       const dispatched = editorRef.current?.setPositions(next, { addToHistory: true })
       if (!dispatched) {
         setManualPositions(next)
@@ -554,7 +585,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
       const next: PositionMap = { ...cur }
       for (const id of nodeIds) {
         const p = cur[id]
-        if (p) next[id] = { x: p.x + delta.dx, y: p.y + delta.dy }
+        if (p) next[id] = { ...p, x: p.x + delta.dx, y: p.y + delta.dy }
       }
       if (positionsEqual(cur, next)) return
       const dispatched = editorRef.current?.setPositions(next, { addToHistory: true })
@@ -1090,6 +1121,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
                 onApplyEngineLayout={handleApplyEngineLayout}
                 onResolvedManualPositions={handleResolvedManualPositions}
                 onCommitNodeDrag={handleCommitNodeDrag}
+                onCommitNodeResize={handleCommitNodeResize}
                 onCommitNodesMove={handleCommitNodesMove}
                 onNodesDeleted={handleNodesDeleted}
                 onRevealInCode={handleRevealInCode}

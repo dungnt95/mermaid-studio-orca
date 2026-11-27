@@ -34,6 +34,7 @@ export function relayoutMembers(
   const next: PositionMap = { ...current }
   for (const id of ids) {
     next[id] = {
+      ...current[id],
       x: snapToGrid(candidate[id].x - from.x + to.x),
       y: snapToGrid(candidate[id].y - from.y + to.y)
     }

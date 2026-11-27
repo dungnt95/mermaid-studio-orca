@@ -873,3 +873,51 @@
 .canvas-selection-corner.is-tr { right: -4px; top: -4px; }
 .canvas-selection-corner.is-bl { left: -4px; bottom: -4px; }
 .canvas-selection-corner.is-br { right: -4px; bottom: -4px; }
+
+/* Resize handles on the single selected node: 4 corner squares + invisible edge hit zones.
+   Edge zones sit below the connect handles (z-index 6) so the midpoint handle stays reachable. */
+.canvas-resize-corner {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  background: var(--bg-surface);
+  pointer-events: auto;
+  z-index: 7;
+  touch-action: none;
+}
+
+.canvas-resize-corner.is-tl,
+.canvas-resize-corner.is-br {
+  cursor: nwse-resize;
+}
+
+.canvas-resize-corner.is-tr,
+.canvas-resize-corner.is-bl {
+  cursor: nesw-resize;
+}
+
+.canvas-resize-corner:hover {
+  background: var(--accent);
+}
+
+.canvas-resize-edge {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 5;
+  touch-action: none;
+}
+
+.canvas-resize-edge.is-t,
+.canvas-resize-edge.is-b {
+  cursor: ns-resize;
+}
+
+.canvas-resize-edge.is-l,
+.canvas-resize-edge.is-r {
+  cursor: ew-resize;
+}

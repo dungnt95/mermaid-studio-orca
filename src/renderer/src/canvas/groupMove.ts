@@ -120,7 +120,7 @@ export function applyGroupDelta(
   const next: PositionMap = { ...positions }
   for (const id of ids) {
     const p = positions[id]
-    if (p) next[id] = { x: p.x + dx, y: p.y + dy }
+    if (p) next[id] = { ...p, x: p.x + dx, y: p.y + dy }
   }
   return next
 }

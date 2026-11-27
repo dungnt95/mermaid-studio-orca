@@ -78,6 +78,10 @@ interface PreviewPaneProps {
   ) => void
   onResolvedManualPositions?: (positions: PositionMap) => void
   onCommitNodeDrag?: (nodeId: string, position: { x: number; y: number }) => void
+  onCommitNodeResize?: (
+    nodeId: string,
+    box: { x: number; y: number; w: number; h: number } | null
+  ) => void
   onCommitNodesMove?: (nodeIds: readonly string[], delta: { dx: number; dy: number }) => void
   onNodesDeleted?: (nodeIds: readonly string[]) => void
   onRevealInCode?: (ranges: { from: number; to: number }[]) => void
@@ -112,6 +116,7 @@ export function PreviewPane({
   onApplyEngineLayout,
   onResolvedManualPositions,
   onCommitNodeDrag,
+  onCommitNodeResize,
   onCommitNodesMove,
   onNodesDeleted,
   onRevealInCode,
@@ -678,13 +683,17 @@ export function PreviewPane({
 
         {(() => {
           const isFlow = isFlowchartKind(diagramKind)
-          const selectManual = (): void => {
+          const selectManual = (extra?: { id: string; box: PositionMap[string] }): void => {
             const svgEl = svgHostRef.current?.querySelector('svg')
             const seeded =
               svgEl && lastDbRef.current
                 ? seedPositionsFromSvg(svgEl, lastDbRef.current)
                 : dagreSeedsByTabRef.current.get(tabId)
-            onSelectLayout('manual', seeded)
+            // A resize from Auto rides in the same switch transaction: ONE undo returns to Auto.
+            onSelectLayout(
+              'manual',
+              extra && seeded ? { ...seeded, [extra.id]: extra.box } : seeded
+            )
           }
           const layoutPickerEl = (
             <>
@@ -760,6 +769,17 @@ export function PreviewPane({
                 layoutMode={isFlowchartKind(diagramKind) ? layoutMode : 'auto'}
                 manualPositions={manualPositions}
                 onCommitNodeDrag={onCommitNodeDrag}
+                onCommitNodeResize={
+                  onCommitNodeResize
+                    ? (id, box) => {
+                        if (layoutMode === 'auto' && box) {
+                          selectManual({ id, box })
+                          return
+                        }
+                        onCommitNodeResize(id, box)
+                      }
+                    : undefined
+                }
                 onCommitNodesMove={(ids, delta) => {
                   // Auto layout: switch to Manual seeded with the rendered positions first.
                   if (layoutMode === 'auto') selectManual()

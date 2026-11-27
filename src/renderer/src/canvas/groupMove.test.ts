@@ -97,3 +97,10 @@ describe('group move math', () => {
     expect(nudgeStep(true)).toBe(32)
   })
 })
+
+describe('applyGroupDelta keeps a custom size', () => {
+  it('moves the centre and leaves w/h untouched', () => {
+    const next = applyGroupDelta({ A: { x: 10, y: 10, w: 120, h: 40 } }, ['A'], 8, -8)
+    expect(next.A).toEqual({ x: 18, y: 2, w: 120, h: 40 })
+  })
+})

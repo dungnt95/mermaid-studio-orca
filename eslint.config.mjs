@@ -6,7 +6,16 @@ import eslintPluginReactHooks from 'eslint-plugin-react-hooks'
 import eslintPluginReactRefresh from 'eslint-plugin-react-refresh'
 
 export default defineConfig(
-  { ignores: ['**/node_modules', '**/node_modules.nosync', '**/dist', '**/out', 'editor/**'] },
+  {
+    ignores: [
+      '**/node_modules',
+      '**/node_modules.nosync',
+      '**/dist',
+      '**/out',
+      'editor/**',
+      'test/e2e/**'
+    ]
+  },
   tseslint.configs.recommended,
   eslintPluginReact.configs.flat.recommended,
   eslintPluginReact.configs.flat['jsx-runtime'],

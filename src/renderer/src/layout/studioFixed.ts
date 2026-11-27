@@ -13,6 +13,9 @@ export const DEFAULT_DIAGRAM_KEY = '__default__' as const
 export interface NodePosition {
   x: number
   y: number
+  /** Custom size from the resize handles (both set together; absent = natural size). */
+  w?: number
+  h?: number
 }
 
 export type PositionMap = Record<string, NodePosition>
@@ -77,7 +80,10 @@ function clonePositionMap(positions: PositionMap | undefined): PositionMap {
   if (!positions) return out
   for (const [id, pos] of Object.entries(positions)) {
     if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-      out[id] = { x: pos.x, y: pos.y }
+      out[id] =
+        pos.w && pos.h && pos.w > 0 && pos.h > 0
+          ? { x: pos.x, y: pos.y, w: pos.w, h: pos.h }
+          : { x: pos.x, y: pos.y }
     }
   }
   return out
@@ -469,7 +475,7 @@ export function seedPositionsFromSvg(svg: SVGSVGElement | Element, db: DiagramDb
 
   const nodeByDomId = new Map<string, SVGGraphicsElement>()
   const nodeByDataId = new Map<string, SVGGraphicsElement>()
-  svgEl.querySelectorAll('g.node').forEach((el) => {
+  svgEl.querySelectorAll('g.node, g.rough-node').forEach((el) => {
     const g = el as SVGGraphicsElement
     const domIdAttr = g.getAttribute('id')
     if (domIdAttr) nodeByDomId.set(domIdAttr, g)
@@ -502,6 +508,77 @@ export function seedPositionsFromSvg(svg: SVGSVGElement | Element, db: DiagramDb
   }
 
   return positions
+}
+
+/**
+ * Brings a shape up to a requested size. Shapes that honour `node.width/height` already match;
+ * for the rest (diamond, circle, ...) everything except the label is scaled about the centre and
+ * edge clipping maps through the same scale. A request below the label-fit size is clamped up.
+ */
+function applyCustomSize(
+  node: NonClusterLayoutNode,
+  nodeEl: NodeElement,
+  wantW: number,
+  wantH: number
+): void {
+  const el = nodeEl.node() as unknown as SVGGraphicsElement | null
+  if (!el) return
+  let actualW = node.width ?? wantW
+  let actualH = node.height ?? wantH
+  if (typeof el.getBBox === 'function') {
+    try {
+      const bb = el.getBBox()
+      if (bb.width > 0 && bb.height > 0) {
+        actualW = bb.width
+        actualH = bb.height
+      }
+    } catch {
+      // keep the shape-reported size
+    }
+  }
+  const sx = wantW > actualW + 0.5 ? wantW / actualW : 1
+  const sy = wantH > actualH + 0.5 ? wantH / actualH : 1
+  if (sx === 1 && sy === 1) {
+    node.width = Math.max(actualW, wantW)
+    node.height = Math.max(actualH, wantH)
+    return
+  }
+  const shape = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+  shape.setAttribute('class', 'studio-resized-shape')
+  shape.setAttribute('transform', `scale(${sx} ${sy})`)
+  for (const child of Array.from(el.children)) {
+    if (child.classList.contains('label')) continue
+    shape.appendChild(child)
+  }
+  shape
+    .querySelectorAll('path,rect,polygon,ellipse,circle,line,polyline')
+    .forEach((n) => n.setAttribute('vector-effect', 'non-scaling-stroke'))
+  el.insertBefore(shape, el.firstChild)
+  const naturalW = actualW
+  const naturalH = actualH
+  const baseIntersect = node.intersect
+  if (typeof baseIntersect === 'function') {
+    node.intersect = function (point: { x: number; y: number }) {
+      const cx = node.x ?? 0
+      const cy = node.y ?? 0
+      const w = node.width
+      const h = node.height
+      node.width = naturalW
+      node.height = naturalH
+      try {
+        const r = baseIntersect.call(node, {
+          x: cx + (point.x - cx) / sx,
+          y: cy + (point.y - cy) / sy
+        })
+        return { x: cx + (r.x - cx) * sx, y: cy + (r.y - cy) * sy }
+      } finally {
+        node.width = w
+        node.height = h
+      }
+    }
+  }
+  node.width = naturalW * sx
+  node.height = naturalH * sy
 }
 
 export async function renderStudioFixed(
@@ -551,15 +628,43 @@ export async function renderStudioFixed(
   const nodeElems = new Map<string, NodeElement>()
   await Promise.all(
     regularNodes.map(async (node) => {
-      const nodeEl = (await helpers.insertNode(
-        nodesGroup as unknown as Parameters<InternalHelpers['insertNode']>[0],
-        node,
-        {
-          config: data4Layout.config,
-          dir: resolveNodeDir(node, nodeById, diagramDir)
-        }
-      )) as unknown as NodeElement
+      // A custom size is requested before insertNode: Mermaid wraps the label to that width and
+      // most shapes grow to it (never below what the label needs).
+      const custom = overridePositions[node.id]
+      const wantW = custom?.w && custom?.h ? custom.w : 0
+      const wantH = custom?.w && custom?.h ? custom.h : 0
+      if (wantW && wantH) {
+        node.width = wantW
+        node.height = wantH
+      }
+      const insert = async (): Promise<NodeElement> =>
+        (await helpers.insertNode(
+          nodesGroup as unknown as Parameters<InternalHelpers['insertNode']>[0],
+          node,
+          {
+            config: data4Layout.config,
+            dir: resolveNodeDir(node, nodeById, diagramDir)
+          }
+        )) as unknown as NodeElement
+      let nodeEl = await insert()
       helpersUsed.add('insertNode')
+      if (wantW && wantH) {
+        // The label wraps at `node.width` and the shape adds its padding on top, so a narrow request
+        // overshoots: retry once with the overshoot taken off the wrap width.
+        const over = (node.width ?? wantW) - wantW
+        if (over > 1) {
+          const old = nodeEl.node() as unknown as Element | null
+          const next = old?.nextSibling ?? null
+          old?.remove()
+          node.width = Math.max(24, wantW - over)
+          node.height = wantH
+          nodeEl = await insert()
+          const fresh = nodeEl.node() as unknown as Element | null
+          // Keep the original stacking order (insertNode appends).
+          if (fresh && next && next.parentNode) next.parentNode.insertBefore(fresh, next)
+        }
+        applyCustomSize(node, nodeEl, wantW, wantH)
+      }
       nodeElems.set(node.id, nodeEl)
 
       if (!node.width || !node.height) {
