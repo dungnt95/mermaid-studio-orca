@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "mermaid-studio",
   "name": "Mermaid Studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "WYSIWYG visual editor for Mermaid diagrams: edit flowcharts directly on the canvas — add, connect, restyle and drag nodes — with code and canvas kept in sync. Mermaid 12, Markdown fences, themes and SVG/PNG export. Unofficial; not affiliated with the Mermaid project.",
   "author": {
     "name": "dungnt95",

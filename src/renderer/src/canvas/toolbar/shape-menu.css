@@ -1,4 +1,4 @@
-/* Shapes panel (Figma 7:83): 240px wide, header + search + collapsible sections of 48px tiles. */
+/* Shapes panel (Figma 7:83): 240px wide, header + search + collapsible sections of compact 32px tiles (6 columns). */
 .tbm-popover.shp-popover {
   --shp-bg: var(--orca-popover, #fff);
   --shp-fg: rgba(0, 0, 0, 0.9);
@@ -10,11 +10,12 @@
   --shp-tile-hover: #f5f5f5;
   --shp-icon-fill: #fff;
   --shp-icon-stroke: rgba(0, 0, 0, 0.81);
+  --shp-icon-line: rgba(0, 0, 0, 0.81);
   --shp-ring: var(--app-ring, var(--orca-ring, #007aff));
   --shp-shadow: 0 1px 3px rgba(0, 0, 0, 0.15), 0 0 0.5px rgba(0, 0, 0, 0.3);
   box-sizing: border-box;
-  width: 240px;
-  min-width: 240px;
+  width: 232px;
+  min-width: 232px;
   padding: 0;
   gap: 0;
   overflow: hidden;
@@ -37,6 +38,7 @@ html.dark .tbm-popover.shp-popover {
   --shp-tile-hover: var(--orca-muted, #2c2c2c);
   --shp-icon-fill: #f2f2f2;
   --shp-icon-stroke: #121212;
+  --shp-icon-line: #f2f2f2;
   --shp-shadow: 0 0 0 1px #383838, 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
@@ -44,6 +46,7 @@ html.dark .tbm-popover.shp-popover {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  position: relative;
   max-height: calc(100vh - 16px);
   width: 100%;
 }
@@ -54,8 +57,8 @@ html.dark .tbm-popover.shp-popover {
   gap: 8px;
   flex: none;
   height: 24px;
-  margin-top: 12px;
-  padding: 0 8px 0 16px;
+  margin-top: 8px;
+  padding: 0 8px 0 12px;
 }
 
 .shp-title {
@@ -109,7 +112,7 @@ html.dark .tbm-popover.shp-popover {
   align-items: center;
   box-sizing: border-box;
   height: 24px;
-  margin: 8px 8px 4px 12px;
+  margin: 6px 8px 2px 8px;
   border-radius: 5px;
   background: var(--shp-field);
   color: var(--shp-fg);
@@ -143,8 +146,8 @@ html.dark .tbm-popover.shp-popover {
 .shp-body {
   flex: 1 1 auto;
   min-height: 0;
-  margin-top: 8px;
-  padding-bottom: 12px;
+  margin-top: 6px;
+  padding-bottom: 8px;
   border-top: 1px solid var(--shp-divider);
   overflow-y: auto;
   scrollbar-width: none;
@@ -166,8 +169,8 @@ html.dark .tbm-popover.shp-popover {
   align-items: center;
   box-sizing: border-box;
   width: 100%;
-  height: 40px;
-  padding: 0 8px 0 16px;
+  height: 28px;
+  padding: 0 8px 0 12px;
   text-align: left;
 }
 
@@ -190,9 +193,10 @@ html.dark .tbm-popover.shp-popover {
 
 .shp-grid {
   display: grid;
-  grid-template-columns: repeat(4, 48px);
-  gap: 6px;
-  padding: 0 15px 6px;
+  grid-template-columns: repeat(6, 32px);
+  gap: 3px;
+  justify-content: center;
+  padding: 0 8px 4px;
 }
 
 .shp-tile {
@@ -200,8 +204,8 @@ html.dark .tbm-popover.shp-popover {
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 48px;
-  height: 48px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: none;
   border-radius: 3px;
@@ -231,4 +235,20 @@ html.dark .tbm-popover.shp-popover {
 
 .shp-tile-icon svg {
   display: block;
+  zoom: 0.8;
+}
+
+.shp-tip {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  top: 0;
+  max-width: calc(100% - 8px);
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--shp-fg-strong);
+  color: var(--shp-bg);
+  font: 500 11px/16px var(--orca-font-sans, var(--font-ui, 'Inter', sans-serif));
+  white-space: nowrap;
+  pointer-events: none;
 }

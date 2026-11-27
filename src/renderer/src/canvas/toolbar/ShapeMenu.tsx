@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { shapeAliases } from '../../../../core/flow/shapes'
 import { SHAPE_CATALOG, SHAPE_CATEGORIES, type ShapeCatalogEntry } from '../shapeCatalog'
 import { ToolbarPopover } from './ToolbarPopover'
@@ -14,12 +14,14 @@ const ICON_SOURCES = import.meta.glob('../shape-icons-v2/*.svg', {
 const ICON_MARKUP = new Map<string, string>(
   Object.entries(ICON_SOURCES).map(([path, svg]) => {
     const name = path.slice(path.lastIndexOf('/') + 1, -'.svg'.length)
+    // Outline-only glyphs (no white fill) sit directly on the panel, so they take the line colour.
+    const ink = svg.includes('fill="white"') ? '--shp-icon-stroke' : '--shp-icon-line'
     const markup = name.startsWith('ui-')
       ? svg.replace(/fill="black"/g, 'fill="currentColor"')
       : svg
           .replace(/fill="white"/g, 'fill="var(--shp-icon-fill)"')
-          .replace(/fill="black"/g, 'fill="var(--shp-icon-stroke)"')
-          .replace(/stroke="black"/g, 'stroke="var(--shp-icon-stroke)"')
+          .replace(/fill="black"/g, `fill="var(${ink})"`)
+          .replace(/stroke="black"/g, `stroke="var(${ink})"`)
     return [name, markup]
   })
 )
@@ -42,6 +44,17 @@ function matches(entry: ShapeCatalogEntry, query: string): boolean {
   return haystack.some((text) => text.toLowerCase().includes(query))
 }
 
+const TIP_DELAY_MS = 300
+
+interface Tip {
+  text: string
+  /** Tile box, relative to the panel. */
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface ShapeMenuProps {
   /** Mermaid short name of the selected node's current shape. */
   current: string
@@ -61,8 +74,45 @@ export function ShapeMenu({
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   const searchRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const tipRef = useRef<HTMLDivElement>(null)
+  const tipTimer = useRef<number>(0)
+  const [tip, setTip] = useState<Tip | null>(null)
   const needle = query.trim().toLowerCase()
   const visible = useMemo(() => MENU_ENTRIES.filter((entry) => matches(entry, needle)), [needle])
+
+  const hideTip = useCallback((): void => {
+    window.clearTimeout(tipTimer.current)
+    setTip(null)
+  }, [])
+  const showTip = (el: HTMLElement, entry: ShapeCatalogEntry): void => {
+    window.clearTimeout(tipTimer.current)
+    tipTimer.current = window.setTimeout(() => {
+      const panel = panelRef.current?.getBoundingClientRect()
+      if (!panel) return
+      const r = el.getBoundingClientRect()
+      setTip({
+        text: `${entry.label} \u00b7 ${entry.shape}`,
+        x: r.left - panel.left,
+        y: r.top - panel.top,
+        w: r.width,
+        h: r.height
+      })
+    }, TIP_DELAY_MS)
+  }
+  useEffect(() => () => window.clearTimeout(tipTimer.current), [])
+  // Above the tile, clamped inside the panel; flips below when there is no room above.
+  useLayoutEffect(() => {
+    const el = tipRef.current
+    const panel = panelRef.current
+    if (!tip || !el || !panel) return
+    const { offsetWidth: tw, offsetHeight: th } = el
+    const left = Math.min(Math.max(tip.x + tip.w / 2 - tw / 2, 4), panel.clientWidth - tw - 4)
+    const above = tip.y - th - 4
+    el.style.left = `${Math.round(left)}px`
+    el.style.top = `${Math.round(above >= 4 ? above : tip.y + tip.h + 4)}px`
+    el.style.visibility = 'visible'
+  }, [tip])
 
   const toggle = (id: string): void =>
     setCollapsed((prev) => {
@@ -84,7 +134,7 @@ export function ShapeMenu({
 
   return (
     <ToolbarPopover label="Shapes" className="shp-popover" onClose={onClose}>
-      <div className="shp-panel" onKeyDownCapture={onPanelKeyDown}>
+      <div ref={panelRef} className="shp-panel" onKeyDownCapture={onPanelKeyDown}>
         <div className="shp-head">
           <h2 className="shp-title">Shapes</h2>
           <button
@@ -120,7 +170,7 @@ export function ShapeMenu({
             }}
           />
         </div>
-        <div className="shp-body">
+        <div className="shp-body" onScroll={hideTip}>
           {visible.length === 0 && (
             <div className="shp-empty" role="status">
               No shapes
@@ -155,13 +205,20 @@ export function ShapeMenu({
                           role="menuitemradio"
                           aria-checked={isSelected}
                           aria-label={entry.label}
-                          title={entry.label}
                           data-nav-item=""
                           data-shape-key={entry.key}
                           draggable={onTileDragStart ? true : undefined}
+                          onPointerEnter={(e) => showTip(e.currentTarget, entry)}
+                          onPointerLeave={hideTip}
+                          onFocus={(e) => {
+                            if (e.currentTarget.matches(':focus-visible'))
+                              showTip(e.currentTarget, entry)
+                          }}
+                          onBlur={hideTip}
                           onDragStart={onTileDragStart && ((e) => onTileDragStart(e, entry))}
                           className={`shp-tile tbm-shape ${isSelected ? 'is-selected' : ''}`}
                           onClick={() => {
+                            hideTip()
                             onClose()
                             onSelect(entry.shape)
                           }}
@@ -176,6 +233,11 @@ export function ShapeMenu({
             )
           })}
         </div>
+        {tip && (
+          <div ref={tipRef} className="shp-tip" role="tooltip" style={{ visibility: 'hidden' }}>
+            {tip.text}
+          </div>
+        )}
       </div>
     </ToolbarPopover>
   )
