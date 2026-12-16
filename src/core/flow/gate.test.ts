@@ -154,4 +154,24 @@ describe('gate.ts', () => {
     })
     expect(rStyleOk.ok).toBe(true)
   })
+
+  it('matches Mermaid FlowDB when a node from an earlier subgraph is referenced inside a later subgraph', async () => {
+    const src = [
+      'flowchart LR',
+      '  subgraph Client["Kênh khách hàng"]',
+      '    Web["Web Banking"] --> GW["API Gateway"]',
+      '    App["Mobile App"] --> GW',
+      '  end',
+      '  subgraph Core["Xử lý giao dịch"]',
+      '    GW --> Auth{"Xác thực?"}',
+      '    Auth -->|Hợp lệ| Ledger["Sổ cái cốt lõi"]',
+      '    Auth -->|Từ chối| Audit["Nhật ký cảnh báo"]',
+      '  end',
+      '  Ledger --> Notify(["Đẩy thông báo"])'
+    ].join('\n')
+
+    const db = await extractDb(src)
+    const model = buildModel(splitStatements(src))
+    expect(compareModel(model, db)).toEqual({ ok: true, diffs: [] })
+  })
 })

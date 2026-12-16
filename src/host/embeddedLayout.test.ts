@@ -1,8 +1,18 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as fence from '../core/fence'
 import { hashContent } from '../core/fence'
 import { createLayoutBlock, serializeSidecar, type LayoutSidecar } from '../core/layout/sidecar'
 import { joinEmbeddedLayout, splitEmbeddedLayout } from './embeddedLayout'
 import { mergeDocValues } from './merge'
+
+vi.mock('../core/fence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../core/fence')>()
+  return {
+    ...actual,
+    findBlocks: vi.fn(actual.findBlocks),
+    hashContent: vi.fn(actual.hashContent)
+  }
+})
 
 const FLOW = 'flowchart TD\n  A --> B\n'
 
@@ -145,6 +155,81 @@ describe('.md', () => {
     const file = joinEmbeddedLayout({ text, layout }, 'markdown')
     expect(file.endsWith(`${D1}\n%% studio-layout: v2;n=A:1,2\n\`\`\``)).toBe(true)
     expect(splitEmbeddedLayout(file, 'markdown')).toEqual({ text, layout })
+  })
+
+  it('skips non-flowchart blocks without reading b.hash and uses b.hash for flowcharts', () => {
+    const seq = 'sequenceDiagram\n  A->>B: hi'
+    const mind = 'mindmap\n  root((Root))\n    Leaf'
+    const mixed = (flow1 = D1, flow2 = D2): string =>
+      [
+        '# Mixed Doc',
+        `\`\`\`mermaid\n${seq}\n\`\`\``,
+        `\`\`\`mermaid\n${flow1}\n\`\`\``,
+        `\`\`\`mermaid\n${mind}\n\`\`\``,
+        `\`\`\`mermaid\n${flow2}\n\`\`\``
+      ].join('\n\n') + '\n'
+
+    const layout = layoutFor([
+      { index: 1, text: D1, pos: { A: { x: 1, y: 2 } } },
+      { index: 3, text: D2, pos: { X: { x: 5, y: 6 } } }
+    ])
+
+    const hashReads = [0, 0, 0, 0]
+    const realFindBlocks = vi.mocked(fence.findBlocks).getMockImplementation()!
+    vi.mocked(fence.findBlocks).mockImplementationOnce((md) =>
+      realFindBlocks(md).map((block) => {
+        const { hash, ...rest } = block
+        const tracked: fence.Block = { ...rest, hash }
+        Object.defineProperty(tracked, 'hash', {
+          enumerable: true,
+          get() {
+            hashReads[block.index] += 1
+            return hash
+          }
+        })
+        return tracked
+      })
+    )
+    vi.mocked(fence.hashContent).mockClear()
+
+    const file = joinEmbeddedLayout({ text: mixed(), layout }, 'markdown')
+
+    expect(hashReads).toEqual([0, 1, 0, 1])
+    expect(vi.mocked(fence.hashContent)).not.toHaveBeenCalled()
+    expect(file).toBe(
+      mixed(`${D1}\n%% studio-layout: v2;n=A:1,2`, `${D2}\n%% studio-layout: v2;n=X:5,6`)
+    )
+
+    const split = splitEmbeddedLayout(file, 'markdown')
+    expect(split).toEqual({ text: mixed(), layout })
+    expect(split.layout?.blocks.map((b) => b.key.index)).toEqual([1, 3])
+  })
+
+  it('keeps %% studio-layout only on Block 1 when Block 0 has overlapping or identical nodes without layout', () => {
+    const overlap0 = 'flowchart TD\n  Start --> Maker --> Checker --> Post --> Done'
+    const overlap1 = 'flowchart TD\n  Start --> Maker --> Checker --> Post --> Done2'
+    const overlapLayout = layoutFor([
+      { index: 1, text: overlap1, pos: { Start: { x: 10, y: 20 }, Maker: { x: 30, y: 40 } } }
+    ])
+    const overlapFile = joinEmbeddedLayout(
+      { text: MD(overlap0, overlap1), layout: overlapLayout },
+      'markdown'
+    )
+    expect(overlapFile).toBe(
+      MD(overlap0, `${overlap1}\n%% studio-layout: v2;n=Maker:30,40;Start:10,20`)
+    )
+
+    const identicalLayout = layoutFor([
+      { index: 1, text: overlap0, pos: { Start: { x: 15, y: 25 } } }
+    ])
+    const identicalFile = joinEmbeddedLayout(
+      { text: MD(overlap0, overlap0), layout: identicalLayout },
+      'markdown'
+    )
+    expect(identicalFile).toBe(MD(overlap0, `${overlap0}\n%% studio-layout: v2;n=Start:15,25`))
+    expect(
+      splitEmbeddedLayout(identicalFile, 'markdown').layout?.blocks.map((b) => b.key.index)
+    ).toEqual([1])
   })
 })
 

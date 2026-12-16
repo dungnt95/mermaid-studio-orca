@@ -59,11 +59,15 @@ npm run dev     # dev host at http://localhost:5173/mmd.html (in-memory document
 npm test        # vitest
 npm run build   # typecheck + vite build -> editor/, then size check
 npm run smoke   # Playwright smoke against the built editor/
+npm run stage   # assemble a clean local-install folder at .orca/stage.nosync
 ```
 
 The repository root is the plugin root (`orca-plugin.json`). Installs have no build step, so the build output in `editor/` is **committed**: run `npm run build` and commit `editor/` and `THIRD_PARTY_NOTICES.md` after source changes.
 
-Local testing: `orca plugin dev load /abs/path/to/mermaid-studio-orca`.
+Local testing:
+
+- Live dev reload: `orca plugin dev load /abs/path/to/mermaid-studio-orca`.
+- Local folder install (UI or CLI): run `npm run stage`, then point **Install plugin → Local folder** (or `orca plugin install`) at `.orca/stage.nosync` so Orca does not hit the `node_modules` symlink or dev-only files.
 
 ## License
 

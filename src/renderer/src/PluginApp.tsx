@@ -7,7 +7,9 @@ import { countCustomColourNodes, resetColors } from '../../core/ops'
 import {
   createEmptySidecar,
   matchBlock,
+  matchBlocks,
   setBlockEngine,
+  type LayoutBlock,
   type LayoutMode,
   type LayoutSidecar
 } from '../../core/layout'
@@ -90,10 +92,34 @@ interface BlockLayout {
 const AUTO_LAYOUT: BlockLayout = { mode: 'auto', engine: null, positions: {} }
 
 /** Reads the saved layout of one diagram out of the in-memory sidecar. */
-function loadBlockLayout(sidecar: LayoutSidecar, index: number, text: string): BlockLayout {
-  if (!isFlowchartKind(detectDiagramKind(text))) return AUTO_LAYOUT
-  const nodeIds = Array.from(buildModel(splitStatements(text)).nodes.keys())
-  const matched = matchBlock(sidecar, { index, hash: hashContent(text), nodeIds })
+function loadBlockLayout(
+  sidecar: LayoutSidecar,
+  index: number,
+  text: string,
+  allBlocks?: readonly Block[]
+): BlockLayout {
+  if (sidecar.blocks.length === 0 || !isFlowchartKind(detectDiagramKind(text))) {
+    return AUTO_LAYOUT
+  }
+  let matched: LayoutBlock | null
+  if (allBlocks) {
+    const flowBlocks = allBlocks.filter((b) => isFlowchartKind(detectDiagramKind(b.content)))
+    const queries = flowBlocks.map((b) => {
+      const isEditedTarget = b.index === index && b.content !== text
+      const content = isEditedTarget ? text : b.content
+      return {
+        index: b.index,
+        hash: isEditedTarget ? hashContent(text) : b.hash,
+        nodeIds: () => buildModel(splitStatements(content)).nodes.keys()
+      }
+    })
+    const targetPos = queries.findIndex((q) => q.index === index)
+    if (targetPos === -1) return AUTO_LAYOUT
+    matched = matchBlocks(sidecar, queries)[targetPos] ?? null
+  } else {
+    const nodeIds = Array.from(buildModel(splitStatements(text)).nodes.keys())
+    matched = matchBlock(sidecar, { index, hash: hashContent(text), nodeIds })
+  }
   if (!matched) return AUTO_LAYOUT
   return {
     mode: matched.mode,
@@ -115,9 +141,11 @@ function locateBlock(blocks: readonly Block[], index: number, text: string): Blo
 
 interface InitialState {
   fileText: string
+  blocks: Block[]
   blockIndex: number
   diagramText: string
   layout: BlockLayout
+  blockView: BlockView | null
 }
 
 function computeInitial(host: StudioHost): InitialState {
@@ -126,20 +154,32 @@ function computeInitial(host: StudioHost): InitialState {
   if (host.fileKind === 'mermaid') {
     return {
       fileText: text,
+      blocks: [],
       blockIndex: 0,
       diagramText: text,
-      layout: loadBlockLayout(sidecar, 0, text)
+      layout: loadBlockLayout(sidecar, 0, text),
+      blockView: null
     }
   }
-  const first = findBlocks(text)[0]
+  const blocks = findBlocks(text)
+  const first = blocks[0]
   if (!first) {
-    return { fileText: text, blockIndex: -1, diagramText: '', layout: AUTO_LAYOUT }
+    return {
+      fileText: text,
+      blocks,
+      blockIndex: -1,
+      diagramText: '',
+      layout: AUTO_LAYOUT,
+      blockView: null
+    }
   }
   return {
     fileText: text,
+    blocks,
     blockIndex: first.index,
     diagramText: first.content,
-    layout: loadBlockLayout(sidecar, first.index, first.content)
+    layout: loadBlockLayout(sidecar, first.index, first.content, blocks),
+    blockView: openBlockView(text, first)
   }
 }
 
@@ -184,14 +224,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   const positionsRef = useRef<PositionMap>(initial.layout.positions)
   const sidecarRef = useRef<LayoutSidecar>(host.initial.layout ?? createEmptySidecar())
   const prevNodeIdsRef = useRef<string[] | null>(null)
-  const blockViewRef = useRef<BlockView | null>(
-    host.fileKind === 'markdown' && initial.blockIndex >= 0
-      ? (() => {
-          const block = findBlocks(initial.fileText).find((b) => b.index === initial.blockIndex)
-          return block ? openBlockView(initial.fileText, block) : null
-        })()
-      : null
-  )
+  const blockViewRef = useRef<BlockView | null>(initial.blockView)
   const exportCacheRef = useRef<{ stamp: string; entries: Map<ExportKind, ExportPayload> }>({
     stamp: '',
     entries: new Map()
@@ -244,7 +277,11 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     [emitChange]
   )
 
-  const blocks = useMemo(() => (isMarkdown ? findBlocks(fileText) : []), [fileText, isMarkdown])
+  const blocks = useMemo(
+    () =>
+      !isMarkdown ? [] : fileText === initial.fileText ? initial.blocks : findBlocks(fileText),
+    [fileText, initial, isMarkdown]
+  )
   const blockOptions = useMemo<BlockOption[] | null>(
     () =>
       isMarkdown && blocks.length > 0
@@ -294,10 +331,13 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   // ── Host sync ───────────────────────────────────────────────────────────────
 
   const applyBlockView = useCallback(
-    (index: number, nextFileText: string) => {
-      const block = index >= 0 ? findBlocks(nextFileText).find((b) => b.index === index) : null
+    (index: number, nextFileText: string, knownBlocks?: readonly Block[]) => {
+      const resolvedBlocks = index >= 0 ? (knownBlocks ?? findBlocks(nextFileText)) : []
+      const block = resolvedBlocks.find((b) => b.index === index) ?? null
       const text = block?.content ?? ''
-      const loaded = block ? loadBlockLayout(sidecarRef.current, block.index, text) : AUTO_LAYOUT
+      const loaded = block
+        ? loadBlockLayout(sidecarRef.current, block.index, text, resolvedBlocks)
+        : AUTO_LAYOUT
       blockViewRef.current = block ? openBlockView(nextFileText, block) : null
       prevNodeIdsRef.current = null
       engineSnapshotsRef.current = []
@@ -329,17 +369,17 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
       const nextBlocks = findBlocks(value.text)
       const target = locateBlock(nextBlocks, blockIndexRef.current, diagramTextRef.current)
       if (!target) {
-        applyBlockView(-1, value.text)
+        applyBlockView(-1, value.text, nextBlocks)
         return
       }
       if (target.index !== blockIndexRef.current || blockIndexRef.current < 0) {
-        applyBlockView(target.index, value.text)
+        applyBlockView(target.index, value.text, nextBlocks)
         return
       }
       blockViewRef.current = openBlockView(value.text, target)
       setDiagramText(target.content)
       editorRef.current?.applyExternal(target.content)
-      applyLayout(loadBlockLayout(sidecarRef.current, target.index, target.content))
+      applyLayout(loadBlockLayout(sidecarRef.current, target.index, target.content, nextBlocks))
     })
 
     function applyLayout(loaded: BlockLayout): void {
@@ -930,7 +970,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     setFileText(next)
     emitChange()
     const created = findBlocks(next)
-    applyBlockView(created.length - 1, next)
+    applyBlockView(created.length - 1, next, created)
   }, [applyBlockView, emitChange, readOnly, setFileText])
 
   // ── Keyboard ───────────────────────────────────────────────────────────────

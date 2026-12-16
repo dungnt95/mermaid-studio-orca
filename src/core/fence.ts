@@ -9,15 +9,7 @@ export interface Block {
   /** Leading container prefix (e.g. `> `, `  `, `>   `) stripped from each line. */
   prefix: string
   /** Deterministic SHA-256 hex digest of `content`. */
-  hash: string
-}
-
-interface LineSpan {
-  start: number
-  textEnd: number
-  end: number
-  raw: string
-  eol: string
+  readonly hash: string
 }
 
 const K = new Uint32Array([
@@ -35,40 +27,72 @@ const H0 = new Uint32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
 ])
 
+const encoder = new TextEncoder()
+const W = new Uint32Array(64)
+const HS = new Uint32Array(8)
+const SCRATCH_MAX = 65536
+let scratch = new Uint8Array(1024)
+
 function rotr(n: number, bits: number): number {
   return (n >>> bits) | (n << (32 - bits))
 }
 
 /** Synchronous pure-TS SHA-256 hex digest (works identically in browser sandbox and Node). */
 export function hashContent(text: string): string {
-  const bytes = new TextEncoder().encode(text)
-  const bitLen = bytes.length * 8
-  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64
-  const buf = new Uint8Array(paddedLen)
-  buf.set(bytes)
-  buf[bytes.length] = 0x80
-  const view = new DataView(buf.buffer)
-  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false)
-  view.setUint32(paddedLen - 4, bitLen >>> 0, false)
+  const needed = Math.ceil((text.length * 3 + 72) / 64) * 64
+  let buf: Uint8Array
+  if (needed <= SCRATCH_MAX) {
+    if (scratch.length < needed) {
+      scratch = new Uint8Array(needed)
+    }
+    buf = scratch
+  } else {
+    buf = new Uint8Array(needed)
+  }
 
-  const h = new Uint32Array(H0)
-  const w = new Uint32Array(64)
+  const { written: byteLen } = encoder.encodeInto(text, buf)
+  const paddedLen = Math.ceil((byteLen + 9) / 64) * 64
+  buf.fill(0, byteLen, paddedLen)
+  buf[byteLen] = 0x80
+
+  const bitLen = byteLen * 8
+  const hi = Math.floor(bitLen / 0x100000000)
+  const lo = bitLen >>> 0
+  buf[paddedLen - 8] = (hi >>> 24) & 0xff
+  buf[paddedLen - 7] = (hi >>> 16) & 0xff
+  buf[paddedLen - 6] = (hi >>> 8) & 0xff
+  buf[paddedLen - 5] = hi & 0xff
+  buf[paddedLen - 4] = (lo >>> 24) & 0xff
+  buf[paddedLen - 3] = (lo >>> 16) & 0xff
+  buf[paddedLen - 2] = (lo >>> 8) & 0xff
+  buf[paddedLen - 1] = lo & 0xff
+
+  HS.set(H0)
 
   for (let offset = 0; offset < paddedLen; offset += 64) {
     for (let i = 0; i < 16; i++) {
-      w[i] = view.getUint32(offset + i * 4, false)
+      const j = offset + i * 4
+      W[i] = (buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3]
     }
     for (let i = 16; i < 64; i++) {
-      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)
-      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+      const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3)
+      const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10)
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0
     }
 
-    let [a, b, c, d, e, f, g, hh] = h
+    let a = HS[0]
+    let b = HS[1]
+    let c = HS[2]
+    let d = HS[3]
+    let e = HS[4]
+    let f = HS[5]
+    let g = HS[6]
+    let hh = HS[7]
+
     for (let i = 0; i < 64; i++) {
       const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
       const ch = (e & f) ^ (~e & g)
-      const temp1 = (hh + S1 + ch + K[i] + w[i]) >>> 0
+      const temp1 = (hh + S1 + ch + K[i] + W[i]) >>> 0
       const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
       const maj = (a & b) ^ (a & c) ^ (b & c)
       const temp2 = (S0 + maj) >>> 0
@@ -83,53 +107,29 @@ export function hashContent(text: string): string {
       a = (temp1 + temp2) >>> 0
     }
 
-    h[0] = (h[0] + a) >>> 0
-    h[1] = (h[1] + b) >>> 0
-    h[2] = (h[2] + c) >>> 0
-    h[3] = (h[3] + d) >>> 0
-    h[4] = (h[4] + e) >>> 0
-    h[5] = (h[5] + f) >>> 0
-    h[6] = (h[6] + g) >>> 0
-    h[7] = (h[7] + hh) >>> 0
+    HS[0] = (HS[0] + a) >>> 0
+    HS[1] = (HS[1] + b) >>> 0
+    HS[2] = (HS[2] + c) >>> 0
+    HS[3] = (HS[3] + d) >>> 0
+    HS[4] = (HS[4] + e) >>> 0
+    HS[5] = (HS[5] + f) >>> 0
+    HS[6] = (HS[6] + g) >>> 0
+    HS[7] = (HS[7] + hh) >>> 0
   }
 
   let hex = ''
   for (let i = 0; i < 8; i++) {
-    hex += h[i].toString(16).padStart(8, '0')
+    hex += HS[i].toString(16).padStart(8, '0')
   }
   return hex
 }
 
-function splitLinesWithOffsets(md: string): LineSpan[] {
-  const lines: LineSpan[] = []
-  let pos = 0
-  const len = md.length
-
-  while (pos < len) {
-    const lf = md.indexOf('\n', pos)
-    if (lf === -1) {
-      lines.push({
-        start: pos,
-        textEnd: len,
-        end: len,
-        raw: md.slice(pos, len),
-        eol: ''
-      })
-      break
-    }
-    const hasCr = lf > pos && md.charCodeAt(lf - 1) === 13
-    const textEnd = hasCr ? lf - 1 : lf
-    lines.push({
-      start: pos,
-      textEnd,
-      end: lf + 1,
-      raw: md.slice(pos, textEnd),
-      eol: hasCr ? '\r\n' : '\n'
-    })
-    pos = lf + 1
-  }
-
-  return lines
+function makeBlock(fields: Omit<Block, 'hash'>): Block {
+  let hash: string | undefined
+  return Object.defineProperty({ ...fields }, 'hash', {
+    enumerable: true,
+    get: () => (hash ??= hashContent(fields.content))
+  }) as Block
 }
 
 interface ParsedOpeningFence {
@@ -144,6 +144,8 @@ const LIST_ITEM_FENCE_RE = /^([ \t>]*)((?:[-*+]|\d+[.)])[ \t]+)((`{3,}|~{3,}))(.
 const MERMAID_INFO_RE = /^mermaid(?=$|[\s{])/i
 
 function parseOpeningFence(rawLine: string): ParsedOpeningFence | null {
+  if (!rawLine.includes('```') && !rawLine.includes('~~~')) return null
+
   let prefix: string
   let fence: string
   let info: string
@@ -225,6 +227,7 @@ function stripLinePrefix(
 }
 
 function isClosingFence(strippedLine: string, fenceChar: '`' | '~', minLen: number): boolean {
+  if (!strippedLine.includes(fenceChar === '`' ? '```' : '~~~')) return false
   const m = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(strippedLine)
   if (!m) return false
   const fence = m[1]
@@ -237,7 +240,6 @@ function isClosingFence(strippedLine: string, fenceChar: '`' | '~', minLen: numb
  * outer non-mermaid fences, and CRLF line endings. Unclosed fences are ignored.
  */
 export function findBlocks(md: string): Block[] {
-  const lines = splitLinesWithOffsets(md)
   const blocks: Block[] = []
 
   interface OpenFence {
@@ -251,12 +253,17 @@ export function findBlocks(md: string): Block[] {
   }
 
   let open: OpenFence | null = null
+  let pos = 0
+  const len = md.length
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
+  while (pos < len) {
+    const lf = md.indexOf('\n', pos)
+    const end = lf === -1 ? len : lf + 1
+    const textEnd = lf === -1 ? len : lf > pos && md.charCodeAt(lf - 1) === 13 ? lf - 1 : lf
+    const raw = md.slice(pos, textEnd)
 
     if (!open) {
-      const parsed = parseOpeningFence(line.raw)
+      const parsed = parseOpeningFence(raw)
       if (parsed) {
         open = {
           fenceChar: parsed.fenceChar,
@@ -266,40 +273,39 @@ export function findBlocks(md: string): Block[] {
           blockquoteRe: parsed.prefix.includes('>')
             ? buildBlockquotePrefixRegex(parsed.prefix)
             : null,
-          contentStart: line.end,
+          contentStart: end,
           contentLines: []
         }
       }
+      pos = end
       continue
     }
 
-    const { matched, stripped } = stripLinePrefix(line.raw, open.prefix, open.blockquoteRe)
+    const { matched, stripped } = stripLinePrefix(raw, open.prefix, open.blockquoteRe)
     if (!matched) {
       // Container (e.g. blockquote) ended before closing fence -> treat previous fence as unclosed.
       open = null
-      i--
       continue
     }
 
     if (isClosingFence(stripped, open.fenceChar, open.fenceLen)) {
       if (open.isMermaid) {
-        const content = open.contentLines.join('\n')
-        blocks.push({
-          index: blocks.length,
-          start: open.contentStart,
-          end: line.start,
-          content,
-          prefix: open.prefix,
-          hash: hashContent(content)
-        })
+        blocks.push(
+          makeBlock({
+            index: blocks.length,
+            start: open.contentStart,
+            end: pos,
+            content: open.contentLines.join('\n'),
+            prefix: open.prefix
+          })
+        )
       }
       open = null
-      continue
-    }
-
-    if (open.isMermaid) {
+    } else if (open.isMermaid) {
       open.contentLines.push(stripped)
     }
+
+    pos = end
   }
 
   return blocks

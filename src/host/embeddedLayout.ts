@@ -1,6 +1,6 @@
 import { findBlocks, hashContent, replaceBlock } from '../core/fence'
 import { buildModel, splitStatements } from '../core/flow'
-import { matchBlock, type LayoutBlock, type NodePosition } from '../core/layout/sidecar'
+import { matchBlocks, type LayoutBlock, type NodePosition } from '../core/layout/sidecar'
 import { detectDiagramKind } from '../core/lint'
 import { splitLegacyFrontmatter } from './legacyFrontmatter'
 import {
@@ -12,10 +12,14 @@ import {
 } from './layoutComment'
 import type { DocValue, FileKind } from './types'
 
+function isFlowchart(diagram: string): boolean {
+  const kind = detectDiagramKind(diagram)
+  return kind === 'flowchart' || kind === 'flowchart-v2' || kind === 'graph'
+}
+
 /** A diagram text's flowchart node ids; null for kinds that have no manual layout. */
 function flowNodeIds(diagram: string): string[] | null {
-  const kind = detectDiagramKind(diagram)
-  if (kind !== 'flowchart' && kind !== 'flowchart-v2' && kind !== 'graph') return null
+  if (!isFlowchart(diagram)) return null
   return Array.from(buildModel(splitStatements(diagram)).nodes.keys())
 }
 
@@ -74,35 +78,43 @@ export function joinEmbeddedLayout(value: DocValue, fileKind: FileKind): string 
   const { text, layout } = value
   if (!layout || layout.blocks.length === 0) return text
 
-  let remaining: LayoutBlock[] = layout.blocks
-  const take = (index: number, content: string): string | null => {
-    const nodeIds = flowNodeIds(content)
-    if (!nodeIds) return null
-    const matched = matchBlock(
-      { version: 1, blocks: remaining },
-      {
-        index,
-        hash: hashContent(content),
-        nodeIds
-      }
-    )
-    if (!matched) return null
-    remaining = remaining.filter((b) => b !== matched)
-    return hasStoredLayout(matched) ? encodeLayout(matched) : null
-  }
-
   if (fileKind === 'mermaid') {
-    const payload = take(0, text)
-    return payload === null ? text : appendLayoutComment(text, payload)
+    if (!isFlowchart(text)) return text
+    const matched = matchBlocks(layout, [
+      {
+        index: 0,
+        hash: hashContent(text),
+        nodeIds: () => flowNodeIds(text) ?? []
+      }
+    ])[0]
+    return matched && hasStoredLayout(matched)
+      ? appendLayoutComment(text, encodeLayout(matched))
+      : text
   }
 
   const found = findBlocks(text)
-  const payloads = found.map((b) => take(b.index, b.content))
+  const flowEntries: { block: (typeof found)[number]; hash: string }[] = []
+  for (const block of found) {
+    if (!isFlowchart(block.content)) continue
+    flowEntries.push({ block, hash: block.hash })
+  }
+  if (flowEntries.length === 0) return text
+
+  const matches = matchBlocks(
+    layout,
+    flowEntries.map((e) => ({
+      index: e.block.index,
+      hash: e.hash,
+      nodeIds: () => flowNodeIds(e.block.content) ?? []
+    }))
+  )
+
   let out = text
-  for (let i = found.length - 1; i >= 0; i--) {
-    const payload = payloads[i]
-    if (payload === null) continue
-    out = replaceBlock(out, found[i], appendLayoutComment(found[i].content, payload))
+  for (let i = flowEntries.length - 1; i >= 0; i--) {
+    const matched = matches[i]
+    if (!matched || !hasStoredLayout(matched)) continue
+    const { block } = flowEntries[i]
+    out = replaceBlock(out, block, appendLayoutComment(block.content, encodeLayout(matched)))
   }
   return out
 }

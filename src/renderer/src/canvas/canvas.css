@@ -136,6 +136,7 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+  z-index: 2;
 }
 
 .canvas-edge-hit {
@@ -180,7 +181,12 @@
   pointer-events: auto;
   cursor: pointer;
   border-radius: 6px;
+  z-index: 4;
   transition: box-shadow 0.08s ease;
+}
+
+.canvas-node-hit.canvas-edge-label-hit {
+  z-index: 3;
 }
 
 .canvas-node-hit.is-draggable {
@@ -214,6 +220,11 @@
   cursor: pointer;
   border-radius: 8px;
   transition: box-shadow 0.08s ease;
+}
+
+/* Keep flowchart clusters below edges/nodes without lowering State composite title bars. */
+.canvas-cluster-hit:not(.canvas-node-hit) {
+  z-index: 1;
 }
 
 .canvas-cluster-hit:hover:not(.is-selected) {
@@ -295,6 +306,13 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
+}
+
+.canvas-inline-editor.is-edge-edit {
+  background: var(--bg-canvas, var(--bg-surface));
+  border-radius: 6px;
+  padding: 2px 6px;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .canvas-inline-content {

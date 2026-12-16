@@ -1,6 +1,6 @@
 {
   "name": "mermaid-studio-orca",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "type": "module",
   "description": "Mermaid Studio as an Orca custom editor plugin (.mmd/.mermaid, .md option).",
@@ -12,6 +12,7 @@
     "format": "prettier --write src",
     "test": "vitest run",
     "postbuild": "node scripts/check-plugin-size.mjs",
+    "stage": "node scripts/stage-plugin.mjs",
     "icon": "node scripts/make-icon.mjs",
     "smoke": "node .smoke/smoke.mjs"
   },
@@ -36,6 +37,7 @@
     "eslint-plugin-react-refresh": "^0.5.7",
     "fast-check": "4.10.2",
     "jsdom": "29.1.1",
+    "lucide-react": "^1.92.0",
     "mermaid": "12.3.0",
     "prettier": "^3.9.10",
     "react": "^19.3.0",

@@ -54,6 +54,13 @@ export interface BlockMatchQuery {
   nodeIds: Iterable<string>
 }
 
+/** Match query with optional lazy `nodeIds` evaluation for multi-block assignment. */
+export interface LazyBlockMatchQuery {
+  index: number
+  hash: string
+  nodeIds: Iterable<string> | (() => Iterable<string>)
+}
+
 export interface SetPositionsOptions {
   mode?: LayoutMode
   engine?: LayoutEngine
@@ -306,6 +313,139 @@ export function matchBlock(sidecar: LayoutSidecar, query: BlockMatchQuery): Layo
   }
 
   return bestBlock
+}
+
+/**
+ * Matches all diagram blocks in a document against a sidecar via 4-pass 1-to-1 assignment:
+ * 1. Exact `key.index` and `key.hash`
+ * 2. Exact `key.hash` across remaining blocks (closest index distance first)
+ * 3. Exact `key.index` with node-id overlap >= 50% across remaining blocks
+ * 4. Highest node-id overlap >= 50% across remaining blocks (closest index distance on ties)
+ */
+export function matchBlocks(
+  sidecar: LayoutSidecar,
+  queries: readonly LazyBlockMatchQuery[]
+): Array<LayoutBlock | null> {
+  const results: Array<LayoutBlock | null> = queries.map(() => null)
+  if (sidecar.blocks.length === 0 || queries.length === 0) return results
+
+  const usedQueries = new Array<boolean>(queries.length).fill(false)
+  const usedSidecars = new Array<boolean>(sidecar.blocks.length).fill(false)
+  const nodeSetCache = new Array<Set<string> | undefined>(queries.length)
+
+  const assign = (qi: number, si: number): void => {
+    results[qi] = sidecar.blocks[si]
+    usedQueries[qi] = true
+    usedSidecars[si] = true
+  }
+
+  interface MatchPair {
+    qi: number
+    si: number
+    dist: number
+    sbIndex: number
+    qIndex: number
+  }
+
+  const compareByDistance = (a: MatchPair, b: MatchPair): number =>
+    a.dist - b.dist || a.sbIndex - b.sbIndex || a.qIndex - b.qIndex
+
+  const assignSorted = <T extends MatchPair>(pairs: T[], compare: (a: T, b: T) => number): void => {
+    pairs.sort(compare)
+    for (const p of pairs) {
+      if (usedQueries[p.qi] || usedSidecars[p.si]) continue
+      assign(p.qi, p.si)
+    }
+  }
+
+  const getNodeSet = (qi: number): Set<string> => {
+    let cached = nodeSetCache[qi]
+    if (!cached) {
+      const raw = queries[qi].nodeIds
+      const ids = typeof raw === 'function' ? raw() : raw
+      cached = ids instanceof Set ? ids : new Set(ids)
+      nodeSetCache[qi] = cached
+    }
+    return cached
+  }
+
+  // Pass 1: exact (index, hash)
+  for (let qi = 0; qi < queries.length; qi++) {
+    const q = queries[qi]
+    for (let si = 0; si < sidecar.blocks.length; si++) {
+      if (usedSidecars[si]) continue
+      const sb = sidecar.blocks[si]
+      if (sb.key.index === q.index && sb.key.hash === q.hash) {
+        assign(qi, si)
+        break
+      }
+    }
+  }
+
+  // Pass 2: exact hash across remaining (qi, si), closest index distance first
+  const hashPairs: MatchPair[] = []
+  for (let qi = 0; qi < queries.length; qi++) {
+    if (usedQueries[qi]) continue
+    const q = queries[qi]
+    for (let si = 0; si < sidecar.blocks.length; si++) {
+      if (usedSidecars[si]) continue
+      const sb = sidecar.blocks[si]
+      if (sb.key.hash === q.hash) {
+        hashPairs.push({
+          qi,
+          si,
+          dist: Math.abs(sb.key.index - q.index),
+          sbIndex: sb.key.index,
+          qIndex: q.index
+        })
+      }
+    }
+  }
+  assignSorted(hashPairs, compareByDistance)
+
+  // Pass 3: exact index with >= 50% node-id overlap across remaining (qi, si)
+  for (let qi = 0; qi < queries.length; qi++) {
+    if (usedQueries[qi]) continue
+    const q = queries[qi]
+    for (let si = 0; si < sidecar.blocks.length; si++) {
+      if (usedSidecars[si]) continue
+      const sb = sidecar.blocks[si]
+      if (sb.key.index !== q.index) continue
+      const storedIds = Object.keys(sb.nodes)
+      if (storedIds.length === 0) continue
+      if (computeNodeOverlap(storedIds, getNodeSet(qi)) >= 0.5) {
+        assign(qi, si)
+        break
+      }
+    }
+  }
+
+  // Pass 4: remaining (qi, si) with >= 50% node-id overlap, best overlap then closest index
+  const overlapPairs: Array<MatchPair & { overlap: number }> = []
+  for (let qi = 0; qi < queries.length; qi++) {
+    if (usedQueries[qi]) continue
+    const q = queries[qi]
+    for (let si = 0; si < sidecar.blocks.length; si++) {
+      if (usedSidecars[si]) continue
+      const sb = sidecar.blocks[si]
+      const storedIds = Object.keys(sb.nodes)
+      if (storedIds.length === 0) continue
+      const overlap = computeNodeOverlap(storedIds, getNodeSet(qi))
+      if (overlap >= 0.5) {
+        overlapPairs.push({
+          qi,
+          si,
+          overlap,
+          dist: Math.abs(sb.key.index - q.index),
+          sbIndex: sb.key.index,
+          qIndex: q.index
+        })
+      }
+    }
+  }
+  assignSorted(overlapPairs, (a, b) => b.overlap - a.overlap || compareByDistance(a, b))
+
+  return results
 }
 
 function updateBlockByIndex(

@@ -22,7 +22,7 @@ import {
   ShowInCodeIcon,
   SubgraphFrameIcon,
   TextColorIcon,
-  TrashFilledIcon
+  TrashIcon
 } from './ToolbarIcons'
 
 export type NodeMenuKind = 'shape' | 'fill' | 'border' | 'textColor' | 'subgraph' | 'link' | null
@@ -351,7 +351,7 @@ export function NodeToolbar({
         data-tip={tipLabel('Delete', shortcutKeys('delete'))}
         onClick={onDelete}
       >
-        <TrashFilledIcon />
+        <TrashIcon />
       </button>
     </>
   )

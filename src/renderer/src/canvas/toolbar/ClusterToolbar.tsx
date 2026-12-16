@@ -2,7 +2,7 @@ import type { FlowDirection } from '../../../../core/ops'
 import { tipLabel } from './tipLabel'
 import { ToolbarTooltips } from './Tooltip'
 import { shortcutKeys } from '../../shortcuts'
-import { EditLabelIcon, TrashOutlineIcon } from './ToolbarIcons'
+import { EditLabelIcon, UngroupIcon } from './ToolbarIcons'
 
 export interface ClusterToolbarProps {
   direction?: FlowDirection
@@ -73,7 +73,7 @@ export function ClusterToolbar({
         data-tip={tipLabel('Ungroup subgraph', shortcutKeys('ungroup'))}
         onClick={onUngroup}
       >
-        <TrashOutlineIcon />
+        <UngroupIcon />
       </button>
     </>
   )

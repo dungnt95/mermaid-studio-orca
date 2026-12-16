@@ -147,6 +147,8 @@ export function buildModel(statements: readonly Statement[]): FlowModel {
   const edgeIds = new Set<string>()
   const edgeById = new Map<string, EdgeModel>()
   const subgraphStack: PendingSubgraph[] = []
+  // Tracks member IDs already owned by earlier closed subgraphs (matching Mermaid FlowDB.makeUniq)
+  const claimedMembers = new Set<string>()
   let subCount = 0
 
   let direction: string | undefined
@@ -160,6 +162,48 @@ export function buildModel(statements: readonly Statement[]): FlowModel {
       active.memberSet.add(memberId)
       active.memberIds.push(memberId)
     }
+  }
+
+  const claimUniqueMembers = (rawMembers: readonly string[], selfId: string): string[] => {
+    const kept: string[] = []
+    for (const m of rawMembers) {
+      if (m === selfId || claimedMembers.has(m)) continue
+      claimedMembers.add(m)
+      kept.push(m)
+    }
+    return kept
+  }
+
+  const finalizeSubgraph = (closed: PendingSubgraph, endStmtIndex?: number): void => {
+    const resolvedId = closed.id ?? `subGraph${subCount}`
+    subCount++
+    const resolvedTitle = closed.title || resolvedId
+    // Do not add resolvedId itself to claimedMembers here so an enclosing parent can still claim it
+    const filteredMembers = claimUniqueMembers(closed.memberIds, resolvedId)
+    const existing = subgraphs.find((sg) => sg.id === resolvedId)
+    if (existing) {
+      for (const m of filteredMembers) {
+        if (!existing.memberIds.includes(m)) {
+          existing.memberIds.push(m)
+        }
+      }
+      existing.endStmtIndex = endStmtIndex
+      if (closed.direction !== undefined) {
+        existing.direction = closed.direction
+      }
+    } else {
+      subgraphs.push({
+        id: resolvedId,
+        title: resolvedTitle,
+        titleRange: closed.titleRange,
+        idRange: closed.idRange,
+        memberIds: filteredMembers,
+        startStmtIndex: closed.startStmtIndex,
+        endStmtIndex,
+        direction: closed.direction
+      })
+    }
+    addSubgraphMember(resolvedId)
   }
 
   const ensureNode = (token: NodeToken, stmtIndex: number): void => {
@@ -228,34 +272,7 @@ export function buildModel(statements: readonly Statement[]): FlowModel {
       case 'subgraphEnd': {
         const closed = subgraphStack.pop()
         if (closed) {
-          const resolvedId = closed.id ?? `subGraph${subCount}`
-          subCount++
-          const resolvedTitle = closed.title || resolvedId
-          const filteredMembers = closed.memberIds.filter((m) => m !== resolvedId)
-          const existing = subgraphs.find((sg) => sg.id === resolvedId)
-          if (existing) {
-            for (const m of filteredMembers) {
-              if (!existing.memberIds.includes(m)) {
-                existing.memberIds.push(m)
-              }
-            }
-            existing.endStmtIndex = stmtIndex
-            if (closed.direction !== undefined) {
-              existing.direction = closed.direction
-            }
-          } else {
-            subgraphs.push({
-              id: resolvedId,
-              title: resolvedTitle,
-              titleRange: closed.titleRange,
-              idRange: closed.idRange,
-              memberIds: filteredMembers,
-              startStmtIndex: closed.startStmtIndex,
-              endStmtIndex: stmtIndex,
-              direction: closed.direction
-            })
-          }
-          addSubgraphMember(resolvedId)
+          finalizeSubgraph(closed, stmtIndex)
         }
         break
       }
@@ -406,19 +423,7 @@ export function buildModel(statements: readonly Statement[]): FlowModel {
   // Flush any unclosed subgraphs at EOF
   while (subgraphStack.length > 0) {
     const unclosed = subgraphStack.pop()!
-    const resolvedId = unclosed.id ?? `subGraph${subCount}`
-    subCount++
-    subgraphs.push({
-      id: resolvedId,
-      title: unclosed.title || resolvedId,
-      titleRange: unclosed.titleRange,
-      idRange: unclosed.idRange,
-      memberIds: unclosed.memberIds,
-      startStmtIndex: unclosed.startStmtIndex,
-      endStmtIndex: undefined,
-      direction: unclosed.direction
-    })
-    addSubgraphMember(resolvedId)
+    finalizeSubgraph(unclosed, undefined)
   }
 
   return {

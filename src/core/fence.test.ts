@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { findBlocks, hashContent, replaceBlock } from './fence'
 
@@ -176,5 +177,75 @@ describe('fence.ts', () => {
 
     const filledBlocks = findBlocks(filled)
     expect(replaceBlock(filled, filledBlocks[0], '')).toBe(md)
+  })
+
+  it('matches Node crypto SHA-256 across known vectors and UTF-8 Vietnamese + emoji text', () => {
+    const vectors = [
+      '',
+      'abc',
+      'a'.repeat(55),
+      'a'.repeat(56),
+      'a'.repeat(64),
+      'Xin chào Việt Nam 🇻🇳 🚀✨ — sơ đồ Mermaid 𐐷'
+    ]
+
+    for (const input of vectors) {
+      const expected = createHash('sha256').update(input, 'utf8').digest('hex')
+      expect(hashContent(input)).toBe(expected)
+    }
+  })
+
+  it('produces identical digests across scratch buffer reuse and >64 KiB allocations', () => {
+    const expectedAbc = createHash('sha256').update('abc', 'utf8').digest('hex')
+    expect(hashContent('abc')).toBe(expectedAbc)
+
+    const medium = 'x'.repeat(5000)
+    expect(hashContent(medium)).toBe(createHash('sha256').update(medium, 'utf8').digest('hex'))
+    expect(hashContent('abc')).toBe(expectedAbc)
+
+    const large = 'y'.repeat(80000)
+    expect(hashContent(large)).toBe(createHash('sha256').update(large, 'utf8').digest('hex'))
+    expect(hashContent('abc')).toBe(expectedAbc)
+  })
+
+  it('exposes a lazy enumerable hash getter on Block that preserves spread compatibility', () => {
+    const md = ['```mermaid', 'graph TD', '  A --> B', '```'].join('\n')
+    const [block] = findBlocks(md)
+
+    const descriptor = Object.getOwnPropertyDescriptor(block, 'hash')
+    expect(descriptor?.get).toBeTypeOf('function')
+    expect(descriptor?.enumerable).toBe(true)
+
+    const expected = hashContent(block.content)
+    expect(block.hash).toBe(expected)
+    expect(block.hash).toBe(expected)
+    expect({ ...block }.hash).toBe(block.hash)
+  })
+
+  it('re-evaluates the line that exits an unclosed blockquote fence', () => {
+    const md = ['> ```mermaid', '> graph TD', '```mermaid', 'graph LR', '```'].join('\n')
+    const blocks = findBlocks(md)
+
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].prefix).toBe('')
+    expect(blocks[0].content).toBe('graph LR')
+  })
+
+  it('round-trips list-item inline opening fences and ignores 4-space indented closing fences', () => {
+    const listMd = '1. Step\n2. ```mermaid\n   graph TD\n     A --> B\n   ```\n3. Next\n'
+    const listBlocks = findBlocks(listMd)
+
+    expect(listBlocks).toHaveLength(1)
+    expect(listBlocks[0].prefix).toBe('   ')
+    expect(listBlocks[0].content).toBe('graph TD\n  A --> B')
+
+    const updated = replaceBlock(listMd, listBlocks[0], 'flowchart LR\n  C --> D')
+    expect(updated).toBe('1. Step\n2. ```mermaid\n   flowchart LR\n     C --> D\n   ```\n3. Next\n')
+    expect(findBlocks(updated)[0].content).toBe('flowchart LR\n  C --> D')
+
+    const indentedMd = ['```mermaid', 'graph TD', '    ```', '  A --> B', '```'].join('\n')
+    const indentedBlocks = findBlocks(indentedMd)
+    expect(indentedBlocks).toHaveLength(1)
+    expect(indentedBlocks[0].content).toBe('graph TD\n    ```\n  A --> B')
   })
 })

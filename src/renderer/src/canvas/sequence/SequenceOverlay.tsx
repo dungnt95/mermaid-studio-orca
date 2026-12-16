@@ -1050,7 +1050,7 @@ export function SequenceOverlay(props: DiagramOverlayProps): JSX.Element | null 
       {/* Inline editor */}
       {editMode && inline && (
         <div
-          className="canvas-inline-editor panzoom-exclude"
+          className={`canvas-inline-editor panzoom-exclude ${inline.target.kind === 'message' ? 'is-edge-edit' : ''}`}
           style={{
             left: inline.left,
             top: inline.top,

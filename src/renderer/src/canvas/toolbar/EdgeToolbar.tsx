@@ -13,7 +13,7 @@ import {
   LineStyleIcon,
   PlayCircleIcon,
   ShowInCodeIcon,
-  TrashOutlineIcon
+  TrashIcon
 } from './ToolbarIcons'
 
 export type EdgeMenuKind = 'arrow' | 'line' | 'edgeColor' | 'animation' | 'curve' | null
@@ -462,7 +462,7 @@ export function EdgeToolbar({
         data-tip={tipLabel('Delete', shortcutKeys('delete'))}
         onClick={onDelete}
       >
-        <TrashOutlineIcon />
+        <TrashIcon />
       </button>
     </>
   )

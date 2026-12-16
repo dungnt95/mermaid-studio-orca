@@ -92,4 +92,85 @@ describe('model.ts', () => {
     expect(model.linkStyles[0].isDefault).toBe(true)
     expect(model.linkStyles[1].indices).toEqual([0])
   })
+
+  it('deduplicates member IDs across sibling subgraphs matching FlowDB.makeUniq', () => {
+    const src = [
+      'flowchart LR',
+      '  subgraph Client["Kênh khách hàng"]',
+      '    Web["Web Banking"] --> GW["API Gateway"]',
+      '    App["Mobile App"] --> GW',
+      '  end',
+      '  subgraph Core["Xử lý giao dịch"]',
+      '    GW --> Auth{"Xác thực?"}',
+      '    Auth -->|Hợp lệ| Ledger["Sổ cái cốt lõi"]',
+      '    Auth -->|Từ chối| Audit["Nhật ký cảnh báo"]',
+      '  end',
+      '  Ledger --> Notify(["Đẩy thông báo"])'
+    ].join('\n')
+
+    const model = buildModel(splitStatements(src))
+    expect(model.subgraphs).toHaveLength(2)
+
+    const client = model.subgraphs.find((s) => s.id === 'Client')!
+    expect(client.memberIds).toEqual(['Web', 'GW', 'App'])
+
+    const core = model.subgraphs.find((s) => s.id === 'Core')!
+    expect(core.memberIds).toEqual(['Auth', 'Ledger', 'Audit'])
+    expect(core.memberIds).not.toContain('GW')
+  })
+
+  it('excludes inner-owned nodes from enclosing outer subgraph while keeping inner id', () => {
+    const src = [
+      'flowchart LR',
+      '  subgraph outer',
+      '    subgraph inner',
+      '      A --> B',
+      '    end',
+      '    A --> C',
+      '  end'
+    ].join('\n')
+
+    const model = buildModel(splitStatements(src))
+    expect(model.subgraphs).toHaveLength(2)
+
+    const inner = model.subgraphs.find((s) => s.id === 'inner')!
+    expect(inner.memberIds).toEqual(['A', 'B'])
+
+    const outer = model.subgraphs.find((s) => s.id === 'outer')!
+    expect(outer.memberIds).toEqual(['inner', 'C'])
+  })
+
+  it('merges reopened subgraph with repeated id without duplicate members', () => {
+    const src = [
+      'flowchart LR',
+      '  subgraph S1',
+      '    A --> B',
+      '  end',
+      '  subgraph S1',
+      '    B --> C',
+      '  end'
+    ].join('\n')
+
+    const model = buildModel(splitStatements(src))
+    expect(model.subgraphs).toHaveLength(1)
+    expect(model.subgraphs[0].id).toBe('S1')
+    expect(model.subgraphs[0].memberIds).toEqual(['A', 'B', 'C'])
+  })
+
+  it('deduplicates and merges unclosed subgraphs flushed at EOF', () => {
+    const src = [
+      'flowchart LR',
+      '  subgraph S1',
+      '    A --> B',
+      '  end',
+      '  subgraph S1',
+      '    B --> C'
+    ].join('\n')
+
+    const model = buildModel(splitStatements(src))
+    expect(model.subgraphs).toHaveLength(1)
+    expect(model.subgraphs[0].id).toBe('S1')
+    expect(model.subgraphs[0].memberIds).toEqual(['A', 'B', 'C'])
+    expect(model.subgraphs[0].endStmtIndex).toBeUndefined()
+  })
 })

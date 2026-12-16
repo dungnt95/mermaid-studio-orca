@@ -91,16 +91,24 @@ function createMockHelpers(subGraphTitleMargin = { top: 10, bottom: 6 }): {
       node.height = node.height ?? 40
       const hw = node.width / 2
       const hh = node.height / 2
+      const isDiamond =
+        !node.isGroup &&
+        (node.shape === 'diamond' ||
+          node.shape === 'diam' ||
+          node.shape === 'decision' ||
+          node.shape === 'question')
       node.intersect = (pt: { x: number; y: number }) => {
         const cx = node.x ?? 0
         const cy = node.y ?? 0
         const dx = pt.x - cx
         const dy = pt.y - cy
         if (dx === 0 && dy === 0) return { x: cx, y: cy }
-        const scale = Math.min(
-          dx !== 0 ? hw / Math.abs(dx) : Infinity,
-          dy !== 0 ? hh / Math.abs(dy) : Infinity
-        )
+        const scale = isDiamond
+          ? 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh)
+          : Math.min(
+              dx !== 0 ? hw / Math.abs(dx) : Infinity,
+              dy !== 0 ? hh / Math.abs(dy) : Infinity
+            )
         return { x: cx + dx * scale, y: cy + dy * scale }
       }
       const el = group.insert('g')
@@ -385,5 +393,86 @@ describe('studioFixed.ts', () => {
     expect(telemetry?.nodeCount).toBe(3)
     expect(telemetry?.clusterCount).toBe(2)
     expect(telemetry?.edgeCount).toBe(5)
+  })
+
+  it('orders root SVG groups as clusters -> edgePaths -> nodes -> edgeLabels so nodes never cover edge labels', async () => {
+    const { helpers } = createMockHelpers()
+    const mockSvg = createMockSelection('svg')
+    const diagramKey = 'svg-layer-order'
+    setLayoutPositions(diagramKey, {
+      A: { x: 100, y: 100 },
+      B: { x: 100, y: 260 }
+    })
+
+    const data4Layout: LayoutData = {
+      diagramId: diagramKey,
+      type: 'flowchart-v2',
+      direction: 'TD',
+      markers: ['point'],
+      config: {},
+      nodes: [
+        { id: 'A', label: 'A', isGroup: false },
+        { id: 'B', label: 'B', isGroup: false }
+      ],
+      edges: [{ id: 'e1', start: 'A', end: 'B', label: 'go' }]
+    }
+
+    await renderStudioFixed(data4Layout, mockSvg as unknown as SVG, helpers)
+
+    const rootGroup = mockSvg.children[0]?.children.find((child) => child.attrs.class === 'root')
+    expect(rootGroup).toBeDefined()
+    expect(rootGroup!.children.map((child) => child.attrs.class)).toEqual([
+      'clusters',
+      'edgePaths',
+      'nodes',
+      'edgeLabels'
+    ])
+  })
+
+  it('centers bidirectional edge labels in the visible gap between asymmetric shapes (rect -> diamond)', async () => {
+    const { helpers, insertedEdges, positionedLabels } = createMockHelpers({ top: 0, bottom: 0 })
+    const diagramKey = 'asymmetric-bidirectional'
+    setLayoutPositions(diagramKey, {
+      Maker: { x: 107, y: 148 },
+      Checker: { x: 107, y: 348 }
+    })
+
+    const data4Layout: LayoutData = {
+      diagramId: diagramKey,
+      type: 'flowchart-v2',
+      direction: 'TD',
+      markers: ['point'],
+      config: {},
+      nodes: [
+        { id: 'Maker', label: 'Maker', shape: 'rect', width: 180, height: 54, isGroup: false },
+        {
+          id: 'Checker',
+          label: 'Checker',
+          shape: 'diamond',
+          width: 198,
+          height: 198,
+          isGroup: false
+        }
+      ],
+      edges: [
+        { id: 'e_down', start: 'Maker', end: 'Checker' },
+        { id: 'e_back', start: 'Checker', end: 'Maker', label: 'Trả về' }
+      ]
+    }
+
+    const mockSvg = createMockSelection('svg') as unknown as SVG
+    await renderStudioFixed(data4Layout, mockSvg, helpers)
+
+    const p1 = insertedEdges.find((e) => e.edge.id === 'e_down')!.edge
+    const p2 = insertedEdges.find((e) => e.edge.id === 'e_back')!.edge
+    const backLabel = positionedLabels.find((e) => e.id === 'e_back')!
+
+    // Visible gap spans Maker bottom (148 + 27 = 175) to Checker top (348 - 99 = 249); midpoint = 212
+    expect(backLabel.y).toBeGreaterThan(175)
+    expect(backLabel.y).toBeLessThan(249)
+    expect(Math.abs(backLabel.y! - 212)).toBeLessThanOrEqual(8)
+
+    // Parallel midpoints are separated laterally by >= 30px
+    expect(Math.abs(p1.points![1].x - p2.points![1].x)).toBeGreaterThanOrEqual(30)
   })
 })

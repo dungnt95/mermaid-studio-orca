@@ -29,7 +29,7 @@
 }
 
 .state-inline-editor {
-  background: var(--bg-surface);
+  background: var(--bg-canvas, var(--bg-surface));
   border-radius: 6px;
   padding: 2px 6px;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);

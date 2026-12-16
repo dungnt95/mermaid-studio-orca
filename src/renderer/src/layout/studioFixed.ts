@@ -611,8 +611,8 @@ export async function renderStudioFixed(
   const rootGroup = element.insert('g').attr('class', 'root')
   const clustersGroup = rootGroup.insert('g').attr('class', 'clusters')
   const edgePathsGroup = rootGroup.insert('g').attr('class', 'edgePaths')
-  const edgeLabelsGroup = rootGroup.insert('g').attr('class', 'edgeLabels')
   const nodesGroup = rootGroup.insert('g').attr('class', 'nodes')
+  const edgeLabelsGroup = rootGroup.insert('g').attr('class', 'edgeLabels')
 
   const nodeById = new Map<string, LayoutNode>()
   for (const node of data4Layout.nodes) {
@@ -887,7 +887,23 @@ export async function renderStudioFixed(
 
         if (siblings.length > 1) {
           const idx = siblings.indexOf(edge)
-          const offset = (idx - (siblings.length - 1) / 2) * 24
+          const baseP0 =
+            typeof startNode.intersect === 'function'
+              ? finitePoint(startNode.intersect({ x: ex, y: ey }), { x: sx, y: sy })
+              : { x: sx, y: sy }
+          const baseP1 =
+            typeof endNode.intersect === 'function'
+              ? finitePoint(endNode.intersect({ x: sx, y: sy }), { x: ex, y: ey })
+              : { x: ex, y: ey }
+          const baseDx = baseP1.x - baseP0.x
+          const baseDy = baseP1.y - baseP0.y
+          const baseSegOk =
+            Math.hypot(baseDx, baseDy) >= 2 && baseDx * (ex - sx) + baseDy * (ey - sy) > 0
+          const anchorX = baseSegOk ? (baseP0.x + baseP1.x) / 2 : (sx + ex) / 2
+          const anchorY = baseSegOk ? (baseP0.y + baseP1.y) / 2 : (sy + ey) / 2
+
+          const step = siblings.some(hasAnyEdgeLabel) ? 48 : 28
+          const offset = (idx - (siblings.length - 1) / 2) * step
           const dx = ex - sx
           const dy = ey - sy
           const len = Math.hypot(dx, dy) || 1
@@ -895,8 +911,8 @@ export async function renderStudioFixed(
           const nx = (-dy / len) * sign
           const ny = (dx / len) * sign
           const midPt = {
-            x: (sx + ex) / 2 + nx * offset,
-            y: (sy + ey) / 2 + ny * offset
+            x: anchorX + nx * offset,
+            y: anchorY + ny * offset
           }
           const rawP0 =
             typeof startNode.intersect === 'function'
@@ -910,12 +926,14 @@ export async function renderStudioFixed(
           const segOk =
             Math.hypot(rawP1.x - rawP0.x, rawP1.y - rawP0.y) >= 2 &&
             (rawP1.x - rawP0.x) * (ex - sx) + (rawP1.y - rawP0.y) * (ey - sy) > 0
-          const p0 = segOk ? rawP0 : { x: sx, y: sy }
+          const p0 = segOk ? rawP0 : baseSegOk ? baseP0 : { x: sx, y: sy }
           const p1 = segOk
             ? rawP1
-            : Math.hypot(ex - sx, ey - sy) >= 2
-              ? { x: ex, y: ey }
-              : { x: sx + 2, y: sy }
+            : baseSegOk
+              ? baseP1
+              : Math.hypot(ex - sx, ey - sy) >= 2
+                ? { x: ex, y: ey }
+                : { x: sx + 2, y: sy }
           edgeCopy.points = [p0, midPt, p1]
           edgeCopy.curve = 'basis'
           // Pitfall 3 guard: compensate for positionEdgeLabel's + subGraphTitleTotalMargin / 2

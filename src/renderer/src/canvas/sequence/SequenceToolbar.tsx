@@ -2,12 +2,7 @@ import { ARROWS, type NotePlacement } from '../../../../core/sequence'
 import { shortcutKeys } from '../../shortcuts'
 import { tipLabel } from '../toolbar/tipLabel'
 import { handleGridKeyDown } from '../toolbar/menuNav'
-import {
-  ArrowTypeIcon,
-  EditLabelIcon,
-  ShowInCodeIcon,
-  TrashOutlineIcon
-} from '../toolbar/ToolbarIcons'
+import { ArrowTypeIcon, EditLabelIcon, ShowInCodeIcon, TrashIcon } from '../toolbar/ToolbarIcons'
 import { ToolbarPopover } from '../toolbar/ToolbarPopover'
 import { ARROW_LABELS } from './arrowLabels'
 import { AddNoteIcon, AddParticipantIcon, ArrowPreview, SwapDirectionIcon } from './SequenceIcons'
@@ -65,7 +60,7 @@ function Tail({
         data-tip={tipLabel(deleteLabel, shortcutKeys('delete'))}
         onClick={onDelete}
       >
-        <TrashOutlineIcon />
+        <TrashIcon />
       </button>
     </>
   )

@@ -1,67 +1,51 @@
+import { Diamond } from 'lucide-react'
 import type { StateType } from '../../../../core/state/model'
 import { shortcutKeys } from '../../shortcuts'
 import { tipLabel } from '../toolbar/tipLabel'
 import { handleMenuKeyDown } from '../toolbar/menuNav'
+import { CUSTOM_ICON_PROPS, LUCIDE_ICON_PROPS } from '../toolbar/iconProps'
 import {
+  ConnectIcon,
   EditLabelIcon,
-  LinkAddIcon,
+  NoteIcon,
   ShowInCodeIcon,
   SubgraphFrameIcon,
-  TrashFilledIcon
+  SwapDirectionIcon,
+  TrashIcon
 } from '../toolbar/ToolbarIcons'
 
 export type StateMenuKind = 'type' | 'group' | null
 
-function Svg({ children }: { children: React.ReactNode }): React.JSX.Element {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      {children}
-    </svg>
-  )
-}
-
 export function ReverseIcon(): React.JSX.Element {
-  return (
-    <Svg>
-      <path d="M6.99 11 3 15l3.99 4v-3H14v-2H6.99zM21 9l-3.99-4v3H10v2h7.01v3z" />
-    </Svg>
-  )
+  return <SwapDirectionIcon />
 }
 
 export function StateTypeIcon(): React.JSX.Element {
-  return (
-    <Svg>
-      <path d="M12 2 22 12 12 22 2 12zm0 3.4L5.4 12 12 18.6 18.6 12z" />
-    </Svg>
-  )
+  return <Diamond {...LUCIDE_ICON_PROPS} />
 }
 
 export function StartMarkerIcon(): React.JSX.Element {
   return (
-    <Svg>
-      <circle cx="5.5" cy="12" r="3.5" />
-      <path d="M11 11h7.2l-2.6-2.6L17 7l5 5-5 5-1.4-1.4 2.6-2.6H11z" />
-    </Svg>
+    <svg {...CUSTOM_ICON_PROPS}>
+      <circle cx="5.5" cy="12" r="2.75" fill="currentColor" stroke="none" />
+      <path d="M11 12h9.5" />
+      <path d="m17 8.5 3.5 3.5L17 15.5" />
+    </svg>
   )
 }
 
 export function EndMarkerIcon(): React.JSX.Element {
   return (
-    <Svg>
-      <path d="M2 11h7.2L6.6 8.4 8 7l5 5-5 5-1.4-1.4L9.2 13H2z" />
-      <circle cx="18" cy="12" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.8" />
-      <circle cx="18" cy="12" r="2" />
-    </Svg>
+    <svg {...CUSTOM_ICON_PROPS}>
+      <path d="M3 12h8.5" />
+      <path d="m8 8.5 3.5 3.5L8 15.5" />
+      <circle cx="17.5" cy="12" r="3.75" />
+      <circle cx="17.5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
   )
 }
 
-export function NoteIcon(): React.JSX.Element {
-  return (
-    <Svg>
-      <path d="M5 3h14a2 2 0 0 1 2 2v9l-7 7H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 2v14h8v-5a1 1 0 0 1 1-1h5V5z" />
-    </Svg>
-  )
-}
+export { NoteIcon }
 
 interface BtnProps {
   label: string
@@ -224,7 +208,7 @@ export function StateToolbar(p: StateToolbarProps): React.JSX.Element {
             onClick={() => p.onToggleConnect?.()}
             disabled={!single}
           >
-            <LinkAddIcon />
+            <ConnectIcon />
           </Btn>
           <Btn
             label="Add start marker"
@@ -331,7 +315,7 @@ export function StateToolbar(p: StateToolbarProps): React.JSX.Element {
         danger
         onClick={p.onDelete}
       >
-        <TrashFilledIcon />
+        <TrashIcon />
       </Btn>
     </>
   )

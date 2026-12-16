@@ -290,6 +290,7 @@ function computeInlineGeometry(opts: {
 }): InlineGeometry {
   const { kind, fallbackBox, labelBox, scale, baseFontSizeSvg, baseLineHeight, overflowing } = opts
   const isNode = kind === 'node'
+  const hasPill = kind === 'edge' || overflowing
   const hasLabelBox = labelBox !== null && labelBox.width > 2 && labelBox.height > 2
 
   const width = isNode
@@ -314,8 +315,8 @@ function computeInlineGeometry(opts: {
     fontSizePx: baseFontSizeSvg * scale,
     lineHeight:
       baseLineHeight.kind === 'px' ? `${baseLineHeight.valueSvg * scale}px` : baseLineHeight.value,
-    padding: overflowing ? `${2 * scale}px ${6 * scale}px` : '0px',
-    borderRadius: overflowing ? 6 * scale : 0
+    padding: hasPill ? `${2 * scale}px ${6 * scale}px` : '0px',
+    borderRadius: hasPill ? 6 * scale : 0
   }
 }
 
@@ -1177,7 +1178,7 @@ export function Overlay({
 
       const baseFontSizeSvg = fontSizePxAtOpen / scale
 
-      let fillBg = 'var(--bg-surface)'
+      let fillBg = kind === 'edge' ? 'var(--bg-canvas, var(--bg-surface))' : 'var(--bg-surface)'
       if (shapeEl && typeof window !== 'undefined') {
         const fill = window.getComputedStyle(shapeEl).fill
         if (fill && fill !== 'none' && fill !== 'rgba(0, 0, 0, 0)' && !fill.startsWith('url(')) {
@@ -1410,6 +1411,7 @@ export function Overlay({
 
     const editorEl = inlineEditorRef.current
     if (editorEl) {
+      const hasPill = inlineKind === 'edge' || inlineOverflowing
       editorEl.style.left = `${geom.left}px`
       editorEl.style.top = `${geom.top}px`
       editorEl.style.width = inlineOverflowing ? 'auto' : `${geom.width}px`
@@ -1417,7 +1419,7 @@ export function Overlay({
       editorEl.style.maxWidth = `${geom.maxWidth}px`
       editorEl.style.minHeight = `${geom.height}px`
       editorEl.style.padding = geom.padding
-      editorEl.style.borderRadius = inlineOverflowing ? `${geom.borderRadius}px` : ''
+      editorEl.style.borderRadius = hasPill ? `${geom.borderRadius}px` : ''
     }
 
     const contentEl = inlineContentRef.current
@@ -2964,6 +2966,66 @@ export function Overlay({
 
       {editMode && (
         <>
+          {/* Subgraph cluster hit boxes render below edges, edge labels, and nodes so members stay selectable. */}
+          {Array.from(clusterBoxes.entries())
+            .sort((a, b) => b[1].width * b[1].height - a[1].width * a[1].height)
+            .map(([clusterId, box]) => {
+              const isSelected = selection.clusters?.includes(clusterId) ?? false
+              return (
+                <div
+                  key={`cluster-${clusterId}`}
+                  role="button"
+                  tabIndex={0}
+                  data-cluster-id={clusterId}
+                  aria-label={`Subgraph ${clusterId}: ${model.subgraphs.find((s) => s.id === clusterId)?.title ?? clusterId}`}
+                  aria-pressed={isSelected}
+                  className={`canvas-cluster-hit panzoom-exclude ${isSelected ? 'is-selected' : ''}`}
+                  style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 || spacePanning) return
+                    const additive = e.shiftKey || e.metaKey || e.ctrlKey
+                    if (!additive) {
+                      const rect = e.currentTarget.getBoundingClientRect()
+                      const scale = safePanzoomScale(panzoomTransform.scale)
+                      const lx = e.clientX - rect.left
+                      const ly = e.clientY - rect.top
+                      const edge = 8
+                      const inZone =
+                        ly <= Math.max(28, 32 * scale) ||
+                        ly >= rect.height - edge ||
+                        lx <= edge ||
+                        lx >= rect.width - edge
+                      if ((isSelected || inZone) && startMoveDrag({ clusterId }, e)) return
+                    }
+                    e.stopPropagation()
+                    e.preventDefault()
+                    startMarquee(e.clientX, e.clientY, additive)
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (suppressNextClickRef.current) return
+                    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+                      const cur = selection.clusters ?? []
+                      updateSelection({
+                        nodes: selection.nodes,
+                        edges: selection.edges,
+                        clusters: cur.includes(clusterId)
+                          ? cur.filter((id) => id !== clusterId)
+                          : [...cur, clusterId]
+                      })
+                      return
+                    }
+                    updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation()
+                    updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
+                    openClusterInlineEdit(clusterId)
+                  }}
+                />
+              )
+            })}
+
           {/* SVG layer for edge hit paths, highlights, and connection drag preview */}
           <svg className="canvas-overlay-svg" aria-hidden="false">
             <defs>
@@ -3049,7 +3111,8 @@ export function Overlay({
             return (
               <div
                 key={`edge-lbl-${edgeIndex}`}
-                className="canvas-node-hit panzoom-exclude"
+                data-edge-label-index={edgeIndex}
+                className="canvas-node-hit canvas-edge-label-hit panzoom-exclude"
                 style={{
                   left: geom.labelBox.x - 3,
                   top: geom.labelBox.y - 2,
@@ -3076,64 +3139,6 @@ export function Overlay({
                   e.stopPropagation()
                   updateSelection({ nodes: [], edges: [edgeIndex] })
                   openEdgeInlineEdit(edgeIndex)
-                }}
-              />
-            )
-          })}
-
-          {/* Subgraph cluster hit boxes render below nodes so members remain selectable. */}
-          {Array.from(clusterBoxes.entries()).map(([clusterId, box]) => {
-            const isSelected = selection.clusters?.includes(clusterId) ?? false
-            return (
-              <div
-                key={`cluster-${clusterId}`}
-                role="button"
-                tabIndex={0}
-                data-cluster-id={clusterId}
-                aria-label={`Subgraph ${clusterId}: ${model.subgraphs.find((s) => s.id === clusterId)?.title ?? clusterId}`}
-                aria-pressed={isSelected}
-                className={`canvas-cluster-hit panzoom-exclude ${isSelected ? 'is-selected' : ''}`}
-                style={{ left: box.x, top: box.y, width: box.width, height: box.height }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0 || spacePanning) return
-                  const additive = e.shiftKey || e.metaKey || e.ctrlKey
-                  if (!additive) {
-                    const rect = e.currentTarget.getBoundingClientRect()
-                    const scale = safePanzoomScale(panzoomTransform.scale)
-                    const lx = e.clientX - rect.left
-                    const ly = e.clientY - rect.top
-                    const edge = 8
-                    const inZone =
-                      ly <= Math.max(28, 32 * scale) ||
-                      ly >= rect.height - edge ||
-                      lx <= edge ||
-                      lx >= rect.width - edge
-                    if ((isSelected || inZone) && startMoveDrag({ clusterId }, e)) return
-                  }
-                  e.stopPropagation()
-                  e.preventDefault()
-                  startMarquee(e.clientX, e.clientY, additive)
-                }}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (suppressNextClickRef.current) return
-                  if (e.shiftKey || e.metaKey || e.ctrlKey) {
-                    const cur = selection.clusters ?? []
-                    updateSelection({
-                      nodes: selection.nodes,
-                      edges: selection.edges,
-                      clusters: cur.includes(clusterId)
-                        ? cur.filter((id) => id !== clusterId)
-                        : [...cur, clusterId]
-                    })
-                    return
-                  }
-                  updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation()
-                  updateSelection({ nodes: [], edges: [], clusters: [clusterId] })
-                  openClusterInlineEdit(clusterId)
                 }}
               />
             )
@@ -3332,15 +3337,20 @@ export function Overlay({
           {inlineEdit && (
             <div
               ref={inlineEditorRef}
-              className="canvas-inline-editor panzoom-exclude"
+              className={`canvas-inline-editor panzoom-exclude ${inlineEdit.kind === 'edge' ? 'is-edge-edit' : ''}`}
               style={{
-                background: inlineEdit.overflowing ? inlineEdit.fillBg : 'transparent',
-                borderRadius: inlineEdit.overflowing
-                  ? 6 * safePanzoomScale(panzoomTransform.scale)
-                  : undefined,
-                padding: inlineEdit.overflowing
-                  ? `${2 * safePanzoomScale(panzoomTransform.scale)}px ${6 * safePanzoomScale(panzoomTransform.scale)}px`
-                  : '0px'
+                background:
+                  inlineEdit.kind === 'edge' || inlineEdit.overflowing
+                    ? inlineEdit.fillBg
+                    : 'transparent',
+                borderRadius:
+                  inlineEdit.kind === 'edge' || inlineEdit.overflowing
+                    ? 6 * safePanzoomScale(panzoomTransform.scale)
+                    : undefined,
+                padding:
+                  inlineEdit.kind === 'edge' || inlineEdit.overflowing
+                    ? `${2 * safePanzoomScale(panzoomTransform.scale)}px ${6 * safePanzoomScale(panzoomTransform.scale)}px`
+                    : '0px'
               }}
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}

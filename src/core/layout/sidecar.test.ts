@@ -1,9 +1,10 @@
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createEmptySidecar,
   createLayoutBlock,
   matchBlock,
+  matchBlocks,
   parse,
   parseSidecar,
   pruneOrphans,
@@ -324,6 +325,131 @@ describe('sidecar.ts', () => {
       expect(
         matchBlock(createEmptySidecar(), { index: 0, hash: 'hash-0', nodeIds: ['A'] })
       ).toBeNull()
+    })
+  })
+
+  describe('matchBlocks', () => {
+    const mkBlock = (index: number, hash: string, ids: string[]): LayoutBlock => ({
+      key: { index, hash },
+      mode: 'manual',
+      nodes: Object.fromEntries(ids.map((id, i) => [id, { x: i * 10, y: 0 }])),
+      orphans: {}
+    })
+
+    it('returns null for empty sidecar or queries and keeps nodeIds lazy on Pass 1/2 hits', () => {
+      const sidecar: LayoutSidecar = {
+        version: 1,
+        blocks: [mkBlock(0, 'h0', ['A', 'B']), mkBlock(1, 'h1', ['X', 'Y'])]
+      }
+      expect(
+        matchBlocks(createEmptySidecar(), [
+          {
+            index: 0,
+            hash: 'h0',
+            nodeIds: () => {
+              throw new Error('should not evaluate nodeIds on empty sidecar')
+            }
+          }
+        ])
+      ).toEqual([null])
+      expect(matchBlocks(sidecar, [])).toEqual([])
+
+      const lazy0 = vi.fn(() => ['A', 'B'])
+      const lazy1 = vi.fn(() => ['X', 'Y'])
+      const matched = matchBlocks(sidecar, [
+        { index: 0, hash: 'h0', nodeIds: lazy0 },
+        { index: 2, hash: 'h1', nodeIds: lazy1 }
+      ])
+      expect(matched).toEqual([sidecar.blocks[0], sidecar.blocks[1]])
+      expect(lazy0).not.toHaveBeenCalled()
+      expect(lazy1).not.toHaveBeenCalled()
+    })
+
+    it('prevents cross-block stealing when an unstyled block has >= 50% node overlap or identical hash', () => {
+      const ownerOverlap = mkBlock(1, 'h1', ['Start', 'Maker', 'Checker', 'Post', 'Done'])
+      const sidecarOverlap: LayoutSidecar = { version: 1, blocks: [ownerOverlap] }
+      expect(
+        matchBlocks(sidecarOverlap, [
+          {
+            index: 0,
+            hash: 'new-block-hash',
+            nodeIds: ['Start', 'Maker', 'Checker', 'Post', 'Other']
+          },
+          {
+            index: 1,
+            hash: 'h1',
+            nodeIds: ['Start', 'Maker', 'Checker', 'Post', 'Done']
+          }
+        ])
+      ).toEqual([null, ownerOverlap])
+
+      const ownerSameHash = mkBlock(1, 'shared-hash', ['A', 'B'])
+      const sidecarSameHash: LayoutSidecar = { version: 1, blocks: [ownerSameHash] }
+      expect(
+        matchBlocks(sidecarSameHash, [
+          { index: 0, hash: 'shared-hash', nodeIds: ['A', 'B'] },
+          { index: 1, hash: 'shared-hash', nodeIds: ['A', 'B'] }
+        ])
+      ).toEqual([null, ownerSameHash])
+    })
+
+    it('matches shifted blocks via Pass 2 (closest index delta first) without stealing', () => {
+      const shiftedOwner = mkBlock(0, 'orig-hash', ['A', 'B', 'C'])
+      expect(
+        matchBlocks({ version: 1, blocks: [shiftedOwner] }, [
+          { index: 0, hash: 'inserted-hash', nodeIds: ['A', 'B', 'C'] },
+          { index: 1, hash: 'orig-hash', nodeIds: ['A', 'B', 'C'] }
+        ])
+      ).toEqual([null, shiftedOwner])
+
+      const sbNearZero = mkBlock(0, 'dup-hash', ['A'])
+      const sbNearFive = mkBlock(5, 'dup-hash', ['B'])
+      expect(
+        matchBlocks({ version: 1, blocks: [sbNearZero, sbNearFive] }, [
+          { index: 2, hash: 'dup-hash', nodeIds: ['A'] },
+          { index: 4, hash: 'dup-hash', nodeIds: ['B'] }
+        ])
+      ).toEqual([sbNearZero, sbNearFive])
+    })
+
+    it('matches in-place edited block via Pass 3 before any Pass 4 overlap steal', () => {
+      const sb1 = mkBlock(1, 'old-hash', ['A', 'B', 'C', 'D'])
+      expect(
+        matchBlocks({ version: 1, blocks: [sb1] }, [
+          // 100% overlap at index 0 must not steal index 1's 50% in-place edit
+          { index: 0, hash: 'other-hash', nodeIds: ['A', 'B', 'C', 'D'] },
+          { index: 1, hash: 'edited-hash', nodeIds: ['A', 'B', 'E', 'F'] }
+        ])
+      ).toEqual([null, sb1])
+    })
+
+    it('matches moved and edited blocks via Pass 4 by highest overlap then closest index', () => {
+      const sb0 = mkBlock(0, 'h0', ['A', 'B', 'C', 'D'])
+      const sb1 = mkBlock(2, 'h1', ['W', 'X', 'Y', 'Z'])
+      expect(
+        matchBlocks({ version: 1, blocks: [sb0, sb1] }, [
+          { index: 1, hash: 'moved-0', nodeIds: ['A', 'B', 'C', 'E'] },
+          { index: 3, hash: 'moved-1', nodeIds: ['W', 'X', 'Y', 'Z', 'Q'] }
+        ])
+      ).toEqual([sb0, sb1])
+
+      // Higher overlap wins over closer index distance
+      const single: LayoutSidecar = { version: 1, blocks: [sb0] }
+      expect(
+        matchBlocks(single, [
+          { index: 1, hash: 'low-overlap', nodeIds: ['A', 'B', 'E', 'F'] },
+          { index: 2, hash: 'high-overlap', nodeIds: ['A', 'B', 'C', 'E'] }
+        ])
+      ).toEqual([null, sb0])
+
+      // Equal overlap prefers closest index distance
+      const sbAtThree = mkBlock(3, 'h3', ['A', 'B', 'C', 'D'])
+      expect(
+        matchBlocks({ version: 1, blocks: [sbAtThree] }, [
+          { index: 0, hash: 'far', nodeIds: ['A', 'B', 'C', 'E'] },
+          { index: 2, hash: 'near', nodeIds: ['A', 'B', 'C', 'F'] }
+        ])
+      ).toEqual([null, sbAtThree])
     })
   })
 

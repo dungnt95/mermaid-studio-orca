@@ -1374,4 +1374,152 @@ describe('Overlay.tsx', () => {
     container.remove()
     cmHost.remove()
   })
+
+  it('gives the inline edge editor an opaque canvas background while keeping non-overflowing node editors transparent', async () => {
+    const { rerender } = setupOverlay()
+    await rerender({ editMode: true })
+
+    // Node editor starts transparent when not overflowing
+    const nodeHit = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeHit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const nodeEditor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement
+    const nodeWrapper = nodeEditor.parentElement as HTMLDivElement
+    expect(nodeWrapper.classList.contains('is-edge-edit')).toBe(false)
+    expect(nodeWrapper.style.background).toBe('transparent')
+    expect(nodeWrapper.style.padding).toBe('0px')
+    await act(async () => {
+      nodeEditor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+
+    // Edge editor immediately uses opaque canvas background and pill padding/radius
+    const edgeHit = mountHost!.querySelector('.canvas-edge-hit') as Element
+    await act(async () => {
+      edgeHit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const edgeEditor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit edge label"]'
+    ) as HTMLDivElement
+    const edgeWrapper = edgeEditor.parentElement as HTMLDivElement
+    expect(edgeWrapper.classList.contains('is-edge-edit')).toBe(true)
+    expect(edgeWrapper.style.background).toBe('var(--bg-canvas, var(--bg-surface))')
+    expect(edgeWrapper.style.padding).toBe('2px 6px')
+    expect(edgeWrapper.style.borderRadius).toBe('6px')
+  })
+
+  it('orders cluster hitboxes below edges, edge labels, and nodes (with nested clusters sorted inner-above-outer)', async () => {
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    mockRect(container, { left: 0, top: 0, width: 800, height: 600 })
+    container.innerHTML = `
+      <svg id="diag-sg">
+        <g class="clusters">
+          <g class="cluster" id="diag-sg-Outer"><rect /></g>
+          <g class="cluster" id="diag-sg-Inner"><rect /></g>
+        </g>
+        <g class="edgePaths">
+          <path data-edge="true" data-id="L_A_B_0" id="diag-sg-L_A_B_0" d="M 100 100 L 250 100" />
+        </g>
+        <g class="edgeLabels">
+          <g class="edgeLabel"><g class="label" data-id="L_A_B_0"><foreignObject width="40" height="18"><span>go</span></foreignObject></g></g>
+        </g>
+        <g class="nodes">
+          <g class="node default" id="diag-sg-flowchart-A-0"><rect /></g>
+          <g class="node default" id="diag-sg-flowchart-B-1"><rect /></g>
+        </g>
+      </svg>
+    `
+    const svg = container.querySelector('svg')!
+    mockRect(svg.querySelector('#diag-sg-Outer')!, { left: 40, top: 40, width: 320, height: 220 })
+    mockRect(svg.querySelector('#diag-sg-Inner')!, { left: 60, top: 70, width: 260, height: 140 })
+    mockRect(svg.querySelector('#diag-sg-flowchart-A-0')!, {
+      left: 80,
+      top: 90,
+      width: 80,
+      height: 40
+    })
+    mockRect(svg.querySelector('#diag-sg-flowchart-B-1')!, {
+      left: 220,
+      top: 90,
+      width: 80,
+      height: 40
+    })
+    mockRect(svg.querySelector('#diag-sg-L_A_B_0')!, { left: 160, top: 108, width: 60, height: 4 })
+    mockRect(svg.querySelector('.edgeLabel')!, { left: 172, top: 100, width: 36, height: 20 })
+
+    const db: FlowDbLike = {
+      getVertices: () =>
+        new Map([
+          ['A', { id: 'A', domId: 'flowchart-A-0', text: 'A' }],
+          ['B', { id: 'B', domId: 'flowchart-B-1', text: 'B' }]
+        ]),
+      getEdges: () => [{ id: 'L_A_B_0', start: 'A', end: 'B', text: 'go' }],
+      getSubGraphs: () => [
+        { id: 'Inner', title: 'Inner', nodes: ['A', 'B'] },
+        { id: 'Outer', title: 'Outer', nodes: ['Inner'] }
+      ]
+    }
+    const located = locate(svg, db, 'diag-sg')
+    const sgText =
+      'flowchart LR\n  subgraph Outer\n    subgraph Inner\n      A -->|go| B\n    end\n  end\n'
+    const cmHost = document.createElement('div')
+    document.body.appendChild(cmHost)
+    const view = new EditorView({
+      state: EditorState.create({ doc: sgText, extensions: [history()] }),
+      parent: cmHost
+    })
+    editorView = view
+
+    mountHost = document.createElement('div')
+    document.body.appendChild(mountHost)
+    document.body.appendChild(container)
+    root = createRoot(mountHost)
+
+    await act(async () => {
+      root!.render(
+        <Overlay
+          text={sgText}
+          svgRoot={svg}
+          containerEl={container}
+          located={located}
+          panzoomTransform={{ x: 0, y: 0, scale: 1 }}
+          ops={makeStubOps()}
+          editorView={view}
+          verify={async () => ({
+            ok: true,
+            diffs: [],
+            beforeDb: {} as never,
+            afterDb: {} as never
+          })}
+          editMode
+        />
+      )
+    })
+
+    const outerHit = mountHost.querySelector('[data-cluster-id="Outer"]')!
+    const innerHit = mountHost.querySelector('[data-cluster-id="Inner"]')!
+    const overlaySvg = mountHost.querySelector('.canvas-overlay-svg')!
+    const edgeLabelHit = mountHost.querySelector('.canvas-edge-label-hit')!
+    const nodeHit = mountHost.querySelector('[data-node-id="A"]')!
+
+    const follows = (before: Element, after: Element): boolean =>
+      Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING)
+
+    expect(follows(outerHit, innerHit)).toBe(true)
+    expect(follows(innerHit, overlaySvg)).toBe(true)
+    expect(follows(overlaySvg, edgeLabelHit)).toBe(true)
+    expect(follows(edgeLabelHit, nodeHit)).toBe(true)
+
+    const edgeHit = mountHost.querySelector('.canvas-edge-hit') as Element
+    await act(async () => {
+      edgeHit.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(mountHost.querySelector('button[aria-label="Edit edge label"]')).toBeTruthy()
+
+    container.remove()
+    cmHost.remove()
+  })
 })

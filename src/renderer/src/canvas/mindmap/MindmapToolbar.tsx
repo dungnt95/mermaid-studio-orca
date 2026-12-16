@@ -1,6 +1,8 @@
+import { ArrowDown, ArrowUp, CornerDownRight, Plus } from 'lucide-react'
 import { MINDMAP_SHAPES, SHAPE_DELIMS, type MindmapShape } from '../../../../core/mindmap'
 import { ToolbarPopover } from '../toolbar/ToolbarPopover'
-import { EditLabelIcon, ShapesIcon, ShowInCodeIcon, TrashFilledIcon } from '../toolbar/ToolbarIcons'
+import { LUCIDE_ICON_PROPS } from '../toolbar/iconProps'
+import { EditLabelIcon, ShapesIcon, ShowInCodeIcon, TrashIcon } from '../toolbar/ToolbarIcons'
 import { tipLabel } from '../toolbar/tipLabel'
 import { shortcutKeys } from '../../shortcuts'
 import '../toolbar/shape-menu.css'
@@ -97,25 +99,6 @@ export function MindmapShapeMenu({
   )
 }
 
-function Svg({ d }: { d: string }): React.JSX.Element {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  )
-}
-
-const AddChildIcon = (): React.JSX.Element => (
-  <Svg d="M19 15l-6 6-1.42-1.42L15.17 16H4V4h2v10h9.17l-3.59-3.58L13 9l6 6z" />
-)
-const AddSiblingIcon = (): React.JSX.Element => <Svg d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
-const MoveUpIcon = (): React.JSX.Element => (
-  <Svg d="M11 20V7.8l-5.6 5.6L4 12l8-8 8 8-1.4 1.4L13 7.8V20z" />
-)
-const MoveDownIcon = (): React.JSX.Element => (
-  <Svg d="M13 4v12.2l5.6-5.6L20 12l-8 8-8-8 1.4-1.4L11 16.2V4z" />
-)
-
 export interface MindmapToolbarProps {
   shape: MindmapShape
   isRoot: boolean
@@ -175,7 +158,7 @@ export function MindmapToolbar(p: MindmapToolbarProps): React.JSX.Element {
         data-tip={tipLabel('Add child', 'Tab')}
         onClick={p.onAddChild}
       >
-        <AddChildIcon />
+        <CornerDownRight {...LUCIDE_ICON_PROPS} />
       </button>
       <button
         type="button"
@@ -184,7 +167,7 @@ export function MindmapToolbar(p: MindmapToolbarProps): React.JSX.Element {
         data-tip={tipLabel('Add sibling', 'Enter')}
         onClick={p.onAddSibling}
       >
-        <AddSiblingIcon />
+        <Plus {...LUCIDE_ICON_PROPS} />
       </button>
       <span className="canvas-tb-divider" aria-hidden="true" />
       <button
@@ -195,7 +178,7 @@ export function MindmapToolbar(p: MindmapToolbarProps): React.JSX.Element {
         disabled={!p.canMoveUp}
         onClick={p.onMoveUp}
       >
-        <MoveUpIcon />
+        <ArrowUp {...LUCIDE_ICON_PROPS} />
       </button>
       <button
         type="button"
@@ -205,7 +188,7 @@ export function MindmapToolbar(p: MindmapToolbarProps): React.JSX.Element {
         disabled={!p.canMoveDown}
         onClick={p.onMoveDown}
       >
-        <MoveDownIcon />
+        <ArrowDown {...LUCIDE_ICON_PROPS} />
       </button>
       <span className="canvas-tb-divider" aria-hidden="true" />
       <button
@@ -227,7 +210,7 @@ export function MindmapToolbar(p: MindmapToolbarProps): React.JSX.Element {
         disabled={p.isRoot}
         onClick={p.onDelete}
       >
-        <TrashFilledIcon />
+        <TrashIcon />
       </button>
     </>
   )
