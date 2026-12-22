@@ -1,18 +1,391 @@
-:root{--a1:#22d3ee;--a2:#0f766e;--ink:#0b1220;--muted:#475569}
-*{box-sizing:border-box;margin:0;padding:0}
-html,body{width:1600px;height:1000px;overflow:hidden}
-body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;position:relative}
-.light{background:radial-gradient(900px 600px at 95% -10%,#c8f3f1 0%,transparent 60%),radial-gradient(800px 600px at -5% 105%,#d6e8ff 0%,transparent 60%),linear-gradient(135deg,#f6fcfc,#e9f5f8);color:#0b1220}
-.dark{background:radial-gradient(900px 620px at 90% -10%,rgba(15,118,110,.55) 0%,transparent 62%),radial-gradient(800px 600px at 0% 110%,rgba(34,211,238,.16) 0%,transparent 60%),#0b1220;color:#fff}
-.eyebrow{display:inline-flex;align-items:center;gap:10px;font-size:17px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--a2);margin-bottom:18px}
-.dark .eyebrow{color:#5eead4}
-.eyebrow i{width:28px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--a1),var(--a2))}
-h1{font-size:62px;line-height:1.04;font-weight:800;letter-spacing:-.025em}
-h1 em{font-style:normal;background:linear-gradient(90deg,#0f766e,#0891b2);-webkit-background-clip:text;background-clip:text;color:transparent}
-.dark h1 em{background:linear-gradient(90deg,#5eead4,#22d3ee);-webkit-background-clip:text;background-clip:text}
-p.sub{margin-top:16px;font-size:26px;line-height:1.35;color:var(--muted);font-weight:500}
-.dark p.sub{color:#b6c6d6}
-.win{position:absolute;border-radius:14px;overflow:hidden;background:#fff;box-shadow:0 0 0 1px rgba(30,10,30,.10),0 30px 70px -10px rgba(11,18,32,.40),0 12px 24px rgba(11,18,32,.18)}
-.dark .win{box-shadow:0 0 0 1px rgba(255,255,255,.12),0 40px 90px -10px rgba(0,0,0,.65),0 14px 30px rgba(0,0,0,.4)}
-.win img{position:absolute;display:block;max-width:none}
-.tag{position:absolute;padding:9px 16px;border-radius:999px;font-size:18px;font-weight:700;background:linear-gradient(135deg,#0f766e,#0e8fa8);color:#fff;box-shadow:0 8px 20px rgba(15,118,110,.35)}
+/* Pieter Pot Supermarkt — Editorial Pastel Visual Theme (1600x1000) */
+
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 700 900;
+  font-display: block;
+  src: url('./fonts/fraunces-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Fraunces';
+  font-style: italic;
+  font-weight: 700 900;
+  font-display: block;
+  src: url('./fonts/fraunces-italic-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: block;
+  src: url('./fonts/dm-sans-latin.woff2') format('woff2');
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 1600px;
+  height: 1000px;
+  overflow: hidden;
+}
+
+/* Theme palettes */
+.cream {
+  --bg: #FCF7EE;
+  --shape: #FAF0DD;
+  --ink: #1B1B1B;
+  --muted: #4A433C;
+  --hl: #FDE74C;
+  --frame-border: #1B1B1B;
+  --tag-bg: #FBF7EE;
+  --dot: #FF9F68;
+}
+
+.mint {
+  --bg: #C7E3DF;
+  --shape: #A0CFC8;
+  --ink: #1B1B1B;
+  --muted: #2B3B38;
+  --hl: #FBF7EE;
+  --frame-border: #1B1B1B;
+  --tag-bg: #FBF7EE;
+  --dot: #FDE74C;
+}
+
+.peach {
+  --bg: #FFCEB3;
+  --shape: #FEB286;
+  --ink: #1B1B1B;
+  --muted: #473228;
+  --hl: #FBF7EE;
+  --frame-border: #1B1B1B;
+  --tag-bg: #FBF7EE;
+  --dot: #96CEC5;
+}
+
+.lavender {
+  --bg: #BDC7EF;
+  --shape: #9CABE7;
+  --ink: #1B1B1B;
+  --muted: #2C3047;
+  --hl: #FBF7EE;
+  --frame-border: #1B1B1B;
+  --tag-bg: #FBF7EE;
+  --dot: #F4B8D4;
+}
+
+.ink-dark {
+  --bg: #1B1B1B;
+  --shape: #2B2724;
+  --ink: #FBF7EE;
+  --muted: #D5CDC0;
+  --hl: #FDE74C;
+  --frame-border: #FBF7EE;
+  --tag-bg: #FBF7EE;
+  --dot: #FDE74C;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  position: relative;
+  width: 1600px;
+  height: 1000px;
+  overflow: hidden;
+}
+
+/* Background geometric shape layer */
+.bg-geo {
+  position: absolute;
+  inset: 0;
+  width: 1600px;
+  height: 1000px;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* Content stacking */
+.head,
+.win,
+.tag,
+.sticker,
+.brand-lockup,
+.chips-row,
+.hero-copy {
+  z-index: 2;
+}
+
+/* Eyebrow badge */
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: rgba(251, 247, 238, 0.82);
+  border: 1.5px solid #1B1B1B;
+  border-radius: 999px;
+  padding: 6px 15px;
+  margin-bottom: 18px;
+  box-shadow: 0 2px 6px rgba(27, 27, 27, 0.06);
+}
+
+.ink-dark .eyebrow {
+  background: #2B2724;
+  color: #FDE74C;
+  border: 1.5px solid rgba(253, 231, 76, 0.85);
+  box-shadow: none;
+}
+
+.eyebrow i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--dot, #FF9F68);
+  border: 1.5px solid #1B1B1B;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.ink-dark .eyebrow i {
+  border-color: #FDE74C;
+}
+
+/* Display headline */
+h1 {
+  font-family: 'Fraunces', 'New York', Georgia, serif;
+  font-variation-settings: 'SOFT' 100, 'WONK' 1;
+  font-size: 62px;
+  line-height: 1.05;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+h1 em {
+  font-style: italic;
+  font-weight: 800;
+  color: var(--ink);
+  background: linear-gradient(transparent 64%, var(--hl) 64%, var(--hl) 98%, transparent 98%);
+  padding: 0 6px 3px;
+  border-radius: 5px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.ink-dark h1 em {
+  background: none;
+  color: #FDE74C;
+  padding: 0;
+}
+
+/* Subtitle */
+p.sub {
+  margin-top: 15px;
+  font-size: 25px;
+  line-height: 1.38;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* Window frame */
+.win {
+  position: absolute;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #fff;
+  border: 3.5px solid var(--frame-border);
+  box-shadow: 0 22px 48px rgba(27, 27, 27, 0.16), 0 6px 14px rgba(27, 27, 27, 0.10);
+}
+
+.ink-dark .win {
+  background: #141416;
+  border: 2.5px solid rgba(251, 247, 238, 0.68);
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.55);
+}
+
+.win img {
+  position: absolute;
+  display: block;
+  max-width: none;
+}
+
+/* Floating tags */
+.tag {
+  position: absolute;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  background: var(--tag-bg, #FBF7EE);
+  color: #1B1B1B;
+  border: 2px solid #1B1B1B;
+  box-shadow: 0 4px 10px rgba(27, 27, 27, 0.08);
+  white-space: nowrap;
+}
+
+.tag-mint {
+  background: #96CEC5;
+}
+
+.tag-peach {
+  background: #FFCEB3;
+}
+
+.tag-yellow {
+  background: #FDE74C;
+}
+
+.tag-pink {
+  background: #F4B8D4;
+}
+
+.tag-cream {
+  background: #FBF7EE;
+}
+
+.tag-lavender {
+  background: #BDC7EF;
+}
+
+/* Feature chips */
+.chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 18px;
+  font-weight: 700;
+  background: #FBF7EE;
+  color: #1B1B1B;
+  border: 1.5px solid #1B1B1B;
+  box-shadow: 0 2px 6px rgba(27, 27, 27, 0.06);
+  white-space: nowrap;
+}
+
+.chip-mint {
+  background: #C7E3DF;
+}
+
+.chip-peach {
+  background: #FFCEB3;
+}
+
+.chip-yellow {
+  background: #FFF2A6;
+}
+
+.chip-lavender {
+  background: #D8DFFA;
+}
+
+.chip-pink {
+  background: #F8D5E6;
+}
+
+.chip-cream {
+  background: #FBF7EE;
+}
+
+/* Tactile Pieter Pot checklist (screenshot-3) */
+.pp-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 24px;
+}
+
+.pp-list li {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pp-list li::before {
+  content: '';
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: #FBF7EE;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.8 8.4l2.7 2.7 5.7-6.1' fill='none' stroke='%231B1B1B' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 14px 14px;
+  border: 1.5px solid #1B1B1B;
+  box-shadow: none;
+}
+
+.peach .pp-list li::before {
+  background-color: #FBF7EE;
+}
+
+.cream .pp-list li::before {
+  background-color: #96CEC5;
+}
+
+.mint .pp-list li::before {
+  background-color: #FBF7EE;
+}
+
+.lavender .pp-list li::before {
+  background-color: #FDE74C;
+}
+
+.ink-dark .pp-list li::before {
+  background-color: #FDE74C;
+  border-color: #1B1B1B;
+  box-shadow: none;
+}
+
+/* Die-cut stickers */
+.sticker {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  filter: drop-shadow(0 8px 14px rgba(27, 27, 27, 0.14));
+}
+
+.ink-dark .sticker {
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.45));
+}
+
+.sticker svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
