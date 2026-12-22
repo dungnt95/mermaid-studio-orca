@@ -8,7 +8,7 @@ Draw on the diagram, not just in the code. Mermaid Studio is a WYSIWYG editor fo
 
 ## Why Mermaid Studio
 
-- **WYSIWYG canvas editing**: select, rename in place, add connected nodes with + (along the flow in Auto, on any side in Manual), add shapes from the floating toolbar, drag to connect, delete, duplicate, group into subgraphs, change direction, add hyperlinks. No round-trip through the code.
+- **WYSIWYG canvas editing**: select, rename in place, add connected nodes in any direction with directional handles & ghost preview (stays in Auto along the flow, or switches seamlessly to Manual when adding off-flow), add shapes from the floating toolbar, drag from any handle to connect, delete, duplicate, group into subgraphs, change direction, add hyperlinks. No round-trip through the code.
 - **Select and move many**: marquee-select, move a whole selection or a subgraph with everything inside it, nudge with the arrow keys; one undo step.
 - **Beyond flowcharts**: edit sequence diagrams (participants, messages by dragging between lifelines, arrow types, notes, reorder), state diagrams (states, transitions, start/end, choice/fork/join, composites) and mindmaps (add child/sibling, drag to reparent, shapes) on the canvas.
 - **Visual styling**: shape picker with every Mermaid 12 flowchart shape, fill / transparent / no fill (the border follows the fill until you set it), solid / dashed / no border, text colour, custom colours.

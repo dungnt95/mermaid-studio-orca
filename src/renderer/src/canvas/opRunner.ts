@@ -1,4 +1,4 @@
-import { Transaction, type ChangeSpec, type StateEffect } from '@codemirror/state'
+import { Transaction, type Annotation, type ChangeSpec, type StateEffect } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import {
   buildModel,
@@ -176,6 +176,7 @@ export function dispatchPatches(
     scrollIntoView?: boolean
     expectedDoc?: string
     effects?: readonly StateEffect<unknown>[]
+    annotations?: readonly Annotation<unknown>[]
   }
 ): boolean {
   if (options?.expectedDoc !== undefined && view.state.doc.toString() !== options.expectedDoc) {
@@ -200,7 +201,9 @@ export function dispatchPatches(
   view.dispatch({
     changes,
     ...(hasEffects ? { effects: options!.effects } : {}),
-    annotations: Transaction.userEvent.of('canvas.op'),
+    annotations: options?.annotations?.length
+      ? [Transaction.userEvent.of('canvas.op'), ...options.annotations]
+      : Transaction.userEvent.of('canvas.op'),
     scrollIntoView: options?.scrollIntoView ?? false
   })
   return true

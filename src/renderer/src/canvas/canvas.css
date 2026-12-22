@@ -293,6 +293,148 @@
   transform: translate(-50%, -50%) scale(1.08);
 }
 
+/* Unified 4-directional quick-add & drag-to-connect handles on flowchart nodes */
+.canvas-quick-add {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 6;
+  touch-action: none;
+}
+
+.canvas-quick-add:focus-visible {
+  outline: none;
+}
+
+.canvas-quick-add-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1.5px solid transparent;
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  transition:
+    width 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms ease;
+}
+
+.canvas-quick-add-arrow {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex-shrink: 0;
+  opacity: 0;
+  transform: scale(0.35);
+  transition:
+    opacity 120ms ease,
+    transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.canvas-quick-add.is-nearby .canvas-quick-add-dot {
+  width: 20px;
+  height: 20px;
+  background: var(--bg-surface);
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+}
+
+.canvas-quick-add.is-active .canvas-quick-add-dot,
+.canvas-quick-add:focus-visible .canvas-quick-add-dot {
+  width: 22px;
+  height: 22px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+.canvas-quick-add:focus-visible .canvas-quick-add-dot {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+.canvas-quick-add.is-nearby .canvas-quick-add-arrow,
+.canvas-quick-add.is-active .canvas-quick-add-arrow,
+.canvas-quick-add:focus-visible .canvas-quick-add-arrow {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.canvas-quick-add:active .canvas-quick-add-dot {
+  transform: scale(0.94);
+}
+
+/* Quick-add ghost preview (new node + connector arrow) */
+@keyframes canvas-ghost-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.canvas-ghost-node {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  border: 1.5px solid color-mix(in srgb, var(--text-primary) 18%, transparent);
+  animation: canvas-ghost-fade-in 120ms ease-out;
+}
+
+.canvas-quick-add-ghost-edge {
+  pointer-events: none;
+  animation: canvas-ghost-fade-in 120ms ease-out;
+}
+
+.canvas-ghost-arrow-shaft,
+.canvas-ghost-arrow-head {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-primary) 26%, transparent);
+  stroke-width: 2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-quick-add-dot,
+  .canvas-quick-add-arrow {
+    transition: none;
+  }
+
+  .canvas-ghost-node,
+  .canvas-quick-add-ghost-edge {
+    animation: none;
+  }
+}
+
 /* WYSIWYG in-box label editor */
 .canvas-node-hit.is-editing {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);

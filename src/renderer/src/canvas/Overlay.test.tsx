@@ -28,6 +28,16 @@ import type { CanvasOps } from './opRunner'
 import { positionsExtension, positionsField } from '../components/positionsField'
 import { Overlay } from './Overlay'
 
+// CodeMirror's rAF layout measurement calls Range.prototype.getClientRects, which jsdom omits.
+if (typeof Range !== 'undefined' && typeof Range.prototype.getClientRects !== 'function') {
+  Range.prototype.getClientRects = () =>
+    ({
+      length: 0,
+      item: () => null,
+      [Symbol.iterator]: () => [][Symbol.iterator]()
+    }) as unknown as DOMRectList
+}
+
 // Canvas ops resolve through promise chains (runOp -> verify -> dispatch -> select). A single act()
 // microtask flush can return before they finish under CPU load, so yield one macrotask inside act:
 // it drains every pending promise continuation (no timers are involved in these ops).
@@ -277,13 +287,13 @@ describe('Overlay.tsx', () => {
     expect(nodeA).toBeTruthy()
     expect(nodeB).toBeTruthy()
 
-    // Click selects A and shows floating toolbar + 4 handles + '+' button
+    // Click selects A and shows floating toolbar + 4 directional quick-add handles
     await act(async () => {
       nodeA.click()
     })
     expect(nodeA.classList.contains('is-selected')).toBe(true)
     expect(mountHost!.querySelector('[role="toolbar"]')).toBeTruthy()
-    expect(mountHost!.querySelectorAll('.canvas-handle')).toHaveLength(4)
+    expect(mountHost!.querySelectorAll('.canvas-quick-add')).toHaveLength(4)
     expect(mountHost!.querySelector('button[aria-label="Add node after A"]')).toBeTruthy()
 
     // Shift+Click selects B as well (multi-select hides single-node handles)
@@ -292,7 +302,7 @@ describe('Overlay.tsx', () => {
     })
     expect(nodeA.classList.contains('is-selected')).toBe(true)
     expect(nodeB.classList.contains('is-selected')).toBe(true)
-    expect(mountHost!.querySelectorAll('.canvas-handle')).toHaveLength(0)
+    expect(mountHost!.querySelectorAll('.canvas-quick-add')).toHaveLength(0)
 
     // Esc deselects
     await act(async () => {
@@ -390,7 +400,7 @@ describe('Overlay.tsx', () => {
     expect(mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')).toBeNull()
   })
 
-  it('shows a flow-direction "+" (4 in Manual) and a shape sidebar that adds shaped nodes in Edit mode', async () => {
+  it('shows 4 directional quick-add handles in both Auto and Manual and a shape sidebar that adds shaped nodes in Edit mode', async () => {
     const { ops, rerender } = setupOverlay()
     expect(mountHost!.querySelector('[data-testid="shape-sidebar"]')).toBeNull()
     await rerender({ editMode: true })
@@ -400,22 +410,37 @@ describe('Overlay.tsx', () => {
     await act(async () => {
       nodeA.click()
     })
-    // Auto layout: a single '+' on the flow-out side (sampleText is LR → right).
-    const addSides = (): string[] =>
-      Array.from(mountHost!.querySelectorAll('.canvas-add-btn')).map(
-        (el) => (el as HTMLElement).dataset.addSide ?? ''
+
+    const allSides = ['bottom', 'left', 'right', 'top']
+    const assertQuickAddHandles = (primarySide: 'top' | 'right' | 'bottom' | 'left'): void => {
+      const buttons = Array.from(
+        mountHost!.querySelectorAll<HTMLButtonElement>('.canvas-quick-add')
       )
-    expect(addSides()).toEqual(['right'])
-    expect(mountHost!.querySelectorAll('.canvas-handle')).toHaveLength(4)
+      expect(buttons.map((el) => el.dataset.addSide ?? '').sort()).toEqual(allSides)
+      for (const side of allSides) {
+        const btn = mountHost!.querySelector(
+          `.canvas-quick-add[data-add-side="${side}"]`
+        ) as HTMLButtonElement
+        expect(btn).toBeTruthy()
+        expect(btn.getAttribute('aria-label')).toBe(
+          side === primarySide ? 'Add node after A' : `Add node ${side} of A`
+        )
+      }
+    }
+
+    // Auto layout renders all 4 directional handles across every flowchart direction,
+    // keeping "Add node after A" on the primary flow-out side.
+    assertQuickAddHandles('right') // LR
     await rerender({ text: sampleText.replace('LR', 'TD') })
-    expect(addSides()).toEqual(['bottom'])
+    assertQuickAddHandles('bottom')
     await rerender({ text: sampleText.replace('LR', 'BT') })
-    expect(addSides()).toEqual(['top'])
+    assertQuickAddHandles('top')
     await rerender({ text: sampleText.replace('LR', 'RL') })
-    expect(addSides()).toEqual(['left'])
-    // Manual layout keeps all four sides.
+    assertQuickAddHandles('left')
+
+    // Manual layout also renders all 4 sides with matching primary aria-label.
     await rerender({ text: sampleText, layoutMode: 'manual' })
-    expect(addSides().sort()).toEqual(['bottom', 'left', 'right', 'top'])
+    assertQuickAddHandles('right')
     await rerender({ layoutMode: 'auto' })
 
     const moreBtn = mountHost!.querySelector('[data-testid="shape-more"]') as HTMLButtonElement
@@ -1521,5 +1546,205 @@ describe('Overlay.tsx', () => {
 
     container.remove()
     cmHost.remove()
+  })
+
+  it('tracks proximity (is-nearby), hover/focus (is-active), and ghost preview on directional quick-add handles', async () => {
+    const { container, rerender } = setupOverlay()
+    await rerender({ editMode: true })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+
+    const btn = (side: string): HTMLButtonElement =>
+      mountHost!.querySelector(`.canvas-quick-add[data-add-side="${side}"]`) as HTMLButtonElement
+
+    // Initially all 4 handles are idle and no ghost preview is shown
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      expect(btn(side).classList.contains('is-nearby')).toBe(false)
+      expect(btn(side).classList.contains('is-active')).toBe(false)
+    }
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-node"]')).toBeNull()
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-edge"]')).toBeNull()
+
+    // Hovering top handle activates is-active and shows ghost node + ghost edge
+    const topBtn = btn('top')
+    await act(async () => {
+      topBtn.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(topBtn.classList.contains('is-active')).toBe(true)
+    expect(
+      mountHost!.querySelector('[data-testid="quick-add-ghost-node"][data-ghost-side="top"]')
+    ).toBeTruthy()
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-edge"]')).toBeTruthy()
+
+    // Mouse leave clears is-active and removes ghost preview
+    await act(async () => {
+      topBtn.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: container }))
+    })
+    expect(topBtn.classList.contains('is-active')).toBe(false)
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-node"]')).toBeNull()
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-edge"]')).toBeNull()
+
+    // Keyboard focus on left handle activates is-active and shows left ghost preview; blur removes it
+    const leftBtn = btn('left')
+    await act(async () => {
+      leftBtn.focus()
+    })
+    expect(leftBtn.classList.contains('is-active')).toBe(true)
+    expect(
+      mountHost!.querySelector('[data-testid="quick-add-ghost-node"][data-ghost-side="left"]')
+    ).toBeTruthy()
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-edge"]')).toBeTruthy()
+
+    await act(async () => {
+      leftBtn.blur()
+    })
+    expect(leftBtn.classList.contains('is-active')).toBe(false)
+    expect(mountHost!.querySelector('[data-testid="quick-add-ghost-node"]')).toBeNull()
+
+    // Pointer near the right edge of node A (rect: left=100, top=120, w=100, h=44; center=(150, 142))
+    await act(async () => {
+      container.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, clientX: 205, clientY: 142 })
+      )
+    })
+    expect(btn('right').classList.contains('is-nearby')).toBe(true)
+    expect(btn('top').classList.contains('is-nearby')).toBe(false)
+    expect(btn('bottom').classList.contains('is-nearby')).toBe(false)
+    expect(btn('left').classList.contains('is-nearby')).toBe(false)
+
+    // Moving pointer to center of node A clears is-nearby on all handles
+    await act(async () => {
+      container.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, clientX: 150, clientY: 142 })
+      )
+    })
+    for (const side of ['top', 'right', 'bottom', 'left']) {
+      expect(btn(side).classList.contains('is-nearby')).toBe(false)
+    }
+  })
+
+  it('Auto mode: primary-side quick-add stays in Auto while off-flow quick-add atomically switches to Manual and undoes in one step', async () => {
+    const { located, ops, view, rerender } = setupOverlay()
+    located.nodes.get('A')!.setAttribute('transform', 'translate(150, 142)')
+    located.nodes.get('B')!.setAttribute('transform', 'translate(350, 142)')
+
+    const initialBefore = { A: { x: 16, y: 24 } }
+    view.setState(
+      EditorState.create({
+        doc: sampleText,
+        extensions: [history(), positionsExtension(initialBefore)]
+      })
+    )
+
+    const seeded = { A: { x: 150, y: 142 }, B: { x: 350, y: 142 } }
+    const seedManualPositions = vi.fn(() => seeded)
+    const onAutoSwitchToManual = vi.fn()
+
+    await rerender({
+      editMode: true,
+      layoutMode: 'auto',
+      seedManualPositions,
+      onAutoSwitchToManual
+    })
+
+    // 1. Clicking right (primary flow side in flowchart LR) stays in Auto
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+    const rightBtn = mountHost!.querySelector(
+      'button[aria-label="Add node after A"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      rightBtn.click()
+    })
+    expect(ops.addNode).toHaveBeenCalledWith(expect.anything(), { after: 'A' })
+    expect(seedManualPositions).not.toHaveBeenCalled()
+    expect(onAutoSwitchToManual).not.toHaveBeenCalled()
+
+    // Revert the primary-side add so we can test the off-flow Auto -> Manual click on clean state
+    undo(view)
+    expect(view.state.doc.toString()).toBe(sampleText)
+    await rerender({ text: sampleText })
+
+    await act(async () => {
+      nodeA.click()
+    })
+    // Dismiss pending auto-edit if opened by the prior quick-add
+    const autoEditor = mountHost!.querySelector(
+      '[role="textbox"][aria-label="Edit node label"]'
+    ) as HTMLDivElement | null
+    if (autoEditor) {
+      await act(async () => {
+        autoEditor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+    }
+
+    // 2. Clicking bottom (non-flow side in LR) atomically seeds Manual positions + adds N1 below A
+    const bottomBtn = mountHost!.querySelector(
+      'button[aria-label="Add node bottom of A"]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      bottomBtn.click()
+    })
+
+    expect(seedManualPositions).toHaveBeenCalledTimes(1)
+    expect(onAutoSwitchToManual).toHaveBeenCalledTimes(1)
+    const [beforeArg, afterArg] = onAutoSwitchToManual.mock.calls[0]
+    expect(beforeArg).toEqual(initialBefore)
+    expect(afterArg).toHaveProperty('N1')
+    expect(afterArg.N1.y).toBeGreaterThan(142)
+
+    expect(view.state.doc.toString()).toContain('A --> N1[New node]')
+    expect(view.state.field(positionsField)).toEqual(afterArg)
+
+    // Single undo reverts BOTH the text doc AND positionsField back to before
+    undo(view)
+    expect(view.state.doc.toString()).toBe(sampleText)
+    expect(view.state.field(positionsField)).toEqual(initialBefore)
+  })
+
+  it('unified drag-to-connect from quick-add handle calls connect and suppresses quick-add click', async () => {
+    const { ops, view, rerender } = setupOverlay()
+    const connectSpy = vi.fn(ops.connect)
+    const testOps: CanvasOps = { ...ops, connect: connectSpy }
+    await rerender({ editMode: true, ops: testOps })
+
+    const nodeA = mountHost!.querySelector('[data-node-id="A"]') as HTMLElement
+    await act(async () => {
+      nodeA.click()
+    })
+
+    const rightHandle = mountHost!.querySelector(
+      '.canvas-quick-add[data-handle-side="right"]'
+    ) as HTMLButtonElement
+    expect(rightHandle).toBeTruthy()
+
+    await act(async () => {
+      rightHandle.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 218, clientY: 142 })
+      )
+    })
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, clientX: 350, clientY: 142 })
+      )
+    })
+    expect(mountHost!.querySelector('.canvas-connect-preview')).toBeTruthy()
+
+    // Fire pointerup AND an immediate synthetic click in the same tick to mirror browser behavior
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, clientX: 350, clientY: 142 })
+      )
+      rightHandle.click()
+    })
+
+    expect(connectSpy).toHaveBeenCalledWith(expect.anything(), { from: 'A', to: 'B' })
+    expect(view.state.doc.toString()).toContain('A --> B')
+    expect(testOps.addNode).not.toHaveBeenCalled()
   })
 })

@@ -69,6 +69,7 @@ interface PreviewPaneProps {
   layoutPickerOpen: boolean
   onLayoutPickerOpenChange: (open: boolean) => void
   onSelectLayout: (choice: LayoutChoice, seededPositions?: PositionMap) => void
+  onAutoSwitchToManual?: (before: PositionMap, after: PositionMap) => void
   /** Manual mode: an engine was picked; `positions` are its auto-layout node centres. */
   onApplyEngineLayout?: (
     choice: AutoLayoutChoice,
@@ -113,6 +114,7 @@ export function PreviewPane({
   layoutPickerOpen,
   onLayoutPickerOpenChange,
   onSelectLayout,
+  onAutoSwitchToManual,
   onApplyEngineLayout,
   onResolvedManualPositions,
   onCommitNodeDrag,
@@ -225,6 +227,14 @@ export function PreviewPane({
     const cur = pz.getPan()
     pz.pan(cur.x + dx, cur.y + dy, { animate: false })
   }, [])
+
+  const seedCurrentSvgPositions = useCallback((): PositionMap | null => {
+    const svgEl = svgHostRef.current?.querySelector('svg')
+    if (svgEl && lastDbRef.current) {
+      return seedPositionsFromSvg(svgEl, lastDbRef.current)
+    }
+    return dagreSeedsByTabRef.current.get(tabId) ?? null
+  }, [tabId])
   useImperativeHandle(
     previewRef,
     () => ({
@@ -684,11 +694,7 @@ export function PreviewPane({
         {(() => {
           const isFlow = isFlowchartKind(diagramKind)
           const selectManual = (extra?: { id: string; box: PositionMap[string] }): void => {
-            const svgEl = svgHostRef.current?.querySelector('svg')
-            const seeded =
-              svgEl && lastDbRef.current
-                ? seedPositionsFromSvg(svgEl, lastDbRef.current)
-                : dagreSeedsByTabRef.current.get(tabId)
+            const seeded = seedCurrentSvgPositions() ?? undefined
             // A resize from Auto rides in the same switch transaction: ONE undo returns to Auto.
             onSelectLayout(
               'manual',
@@ -794,6 +800,8 @@ export function PreviewPane({
                 }
                 onRevealInCode={onRevealInCode}
                 opEffects={opEffects}
+                seedManualPositions={isFlow ? seedCurrentSvgPositions : undefined}
+                onAutoSwitchToManual={isFlow ? onAutoSwitchToManual : undefined}
                 leadingControls={layoutPickerEl}
               />
             )

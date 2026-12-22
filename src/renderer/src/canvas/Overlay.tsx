@@ -1,5 +1,6 @@
+import { isolateHistory } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
-import type { StateEffect } from '@codemirror/state'
+import type { Annotation, StateEffect } from '@codemirror/state'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   buildModel,
@@ -31,7 +32,7 @@ import {
   type PanzoomTransform
 } from './adapter'
 import './canvas.css'
-import { setPositionsEffect } from '../components/positionsField'
+import { positionsField, setPositionsEffect } from '../components/positionsField'
 import { clonePositions, intersectBoxBoundary, MANUAL_GRID_SIZE, snapToGrid } from './manualLayout'
 import {
   hitTestMarquee,
@@ -49,10 +50,26 @@ import {
   dispatchPatches,
   runOp,
   type CanvasOps,
+  type CanvasSelectionTarget,
   type EdgeCurve,
   type OpFn,
   type RunOpOptions
 } from './opRunner'
+import {
+  QUICK_ADD_DRAG_THRESHOLD,
+  QUICK_ADD_NEW_NODE_HALF,
+  QUICK_ADD_SIDES,
+  buildQuickAddGhostGeometry,
+  computeQuickAddSvgTarget,
+  detectNearbyQuickAddSide,
+  fallbackGhostBox,
+  quickAddEdgeMidpoint,
+  quickAddHandleCoords,
+  type QuickAddBox,
+  type QuickAddGhostGeometry,
+  type QuickAddSide,
+  type QuickAddSvgRect
+} from './quickAdd'
 import {
   editableHtmlToLabel,
   hasUnsupportedHtmlTags,
@@ -148,6 +165,10 @@ export interface OverlayProps {
   onRevealInCode?: (ranges: { from: number; to: number }[]) => void
   /** Leading controls rendered first inside the top-left mode bar (e.g. LayoutPicker). */
   leadingControls?: React.ReactNode
+  /** Captures rendered node centers so Auto→Manual quick-add can seed Manual positions. */
+  seedManualPositions?: () => PositionMap | null
+  /** Notifies host when a non-flow quick-add switches Auto layout into Manual layout. */
+  onAutoSwitchToManual?: (before: PositionMap, after: PositionMap) => void
   /** Optional CodeMirror effects bundled into the same transaction as each op's patches. */
   opEffects?: (info: {
     opName: string
@@ -222,7 +243,7 @@ interface DragMoveState {
   }>
 }
 
-type HandleSide = 'top' | 'right' | 'bottom' | 'left'
+type HandleSide = QuickAddSide
 type SubmenuKind = NodeMenuKind | EdgeMenuKind
 interface EdgeGeom {
   points: Array<{ x: number; y: number }>
@@ -447,19 +468,6 @@ function pointsToSvgPath(points: readonly { x: number; y: number }[], fallback: 
   return `M ${x1} ${fallback.cy} L ${x2} ${fallback.cy}`
 }
 
-function handleCoords(box: Box, side: HandleSide): { x: number; y: number } {
-  switch (side) {
-    case 'top':
-      return { x: box.cx, y: box.y }
-    case 'right':
-      return { x: box.x + box.width, y: box.cy }
-    case 'bottom':
-      return { x: box.cx, y: box.y + box.height }
-    case 'left':
-      return { x: box.x, y: box.cy }
-  }
-}
-
 const CIRCLE_SHAPES = new Set([
   'circle',
   'circ',
@@ -504,31 +512,42 @@ const RESIZE_EDGE_ZONE = 8
 const RESIZE_CORNERS: readonly ResizeHandle[] = ['tl', 'tr', 'bl', 'br']
 const RESIZE_EDGES: readonly ResizeHandle[] = ['t', 'r', 'b', 'l']
 
-const ADD_SIDES: readonly HandleSide[] = ['top', 'right', 'bottom', 'left']
-const ADD_BTN_OFFSET = 22
-/** Gap between a node and a new neighbour created by a side '+' (SVG units). */
-const NEW_NODE_GAP = 48
 /** Minimum clear space between a new node and existing ones (SVG units). */
 const COLLISION_MARGIN = 16
-/** Half size of a freshly created default node (SVG units), used before it is rendered. */
-const NEW_NODE_HALF = { hw: 42, hh: 22 }
 
-/** '+' button position: ADD_BTN_OFFSET outside the connection handle on `side`. */
-function addBtnCoords(box: Box, side: HandleSide): { x: number; y: number } {
-  const pt = handleCoords(box, side)
+function QuickAddArrow({ side }: { side: QuickAddSide }): React.JSX.Element {
+  let d: string
   switch (side) {
     case 'top':
-      return { x: pt.x, y: pt.y - ADD_BTN_OFFSET }
+      d = 'M6 9.5V2.5M3 5.5L6 2.5L9 5.5'
+      break
     case 'right':
-      return { x: pt.x + ADD_BTN_OFFSET, y: pt.y }
+      d = 'M2.5 6H9.5M6.5 3L9.5 6L6.5 9'
+      break
     case 'bottom':
-      return { x: pt.x, y: pt.y + ADD_BTN_OFFSET }
+      d = 'M6 2.5V9.5M3 6.5L6 9.5L9 6.5'
+      break
     case 'left':
-      return { x: pt.x - ADD_BTN_OFFSET, y: pt.y }
+      d = 'M9.5 6H2.5M5.5 3L2.5 6L5.5 9'
+      break
   }
+  return (
+    <svg
+      className="canvas-quick-add-arrow"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={d} />
+    </svg>
+  )
 }
 
-/** Side that follows the diagram flow; its '+' keeps the "Add node after" label. */
+/** Side that follows the diagram flow; its quick-add keeps the "Add node after" label. */
 function flowSide(direction: string | undefined): HandleSide {
   switch (direction) {
     case 'LR':
@@ -605,12 +624,17 @@ export function Overlay({
   layoutForText,
   onRevealInCode,
   leadingControls,
+  seedManualPositions,
+  onAutoSwitchToManual,
   opEffects
 }: OverlayProps): React.JSX.Element {
   const [internalEditMode, setInternalEditMode] = useState(false)
   const [internalSelection, setInternalSelection] = useState<CanvasSelection>(EMPTY_SELECTION)
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [hoveredEdgeIdx, setHoveredEdgeIdx] = useState<number | null>(null)
+  const [quickAddNearSide, setQuickAddNearSide] = useState<HandleSide | null>(null)
+  const [quickAddPointerSide, setQuickAddPointerSide] = useState<HandleSide | null>(null)
+  const [quickAddFocusSide, setQuickAddFocusSide] = useState<HandleSide | null>(null)
   const [openMenu, setOpenMenu] = useState<SubmenuKind>(null)
   const [inlineEdit, setInlineEdit] = useState<InlineEditState | null>(null)
   const [dragConnect, setDragConnect] = useState<DragConnectState | null>(null)
@@ -641,6 +665,8 @@ export function Overlay({
   const busyOpRef = useRef(false)
   const overlayRef = useRef<HTMLDivElement>(null)
   const suppressNextClickRef = useRef(false)
+  const suppressQuickAddClickRef = useRef(false)
+  const quickAddDragCleanupRef = useRef<(() => void) | null>(null)
   const dragMoveRef = useRef<DragMoveState | null>(null)
   const resizeDragRef = useRef<ResizeDragState | null>(null)
   const [marquee, setMarquee] = useState<RectLike | null>(null)
@@ -662,6 +688,18 @@ export function Overlay({
     return buildModel(splitStatements(text))
   }, [modelProp, text])
 
+  const clearQuickAddState = useCallback(() => {
+    setQuickAddNearSide(null)
+    setQuickAddPointerSide(null)
+    setQuickAddFocusSide(null)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      quickAddDragCleanupRef.current?.()
+    }
+  }, [])
+
   const setEditMode = useCallback(
     (next: boolean) => {
       if (readOnlyReason && next) return
@@ -670,13 +708,15 @@ export function Overlay({
       }
       onEditModeChange?.(next)
       if (!next) {
+        quickAddDragCleanupRef.current?.()
         setOpenMenu(null)
         setInlineEdit(null)
         setDragConnect(null)
         setConnectFromId(null)
+        clearQuickAddState()
       }
     },
-    [editModeProp, onEditModeChange, readOnlyReason]
+    [clearQuickAddState, editModeProp, onEditModeChange, readOnlyReason]
   )
 
   const updateSelection = useCallback(
@@ -854,8 +894,12 @@ export function Overlay({
         renamedNodeIds?: Record<string, string>
         /** Extra CodeMirror effects bundled into the op's transaction (one undo step). */
         extraEffects?: (
-          selection: { nodes?: string[]; edges?: number[] } | undefined
+          selection: CanvasSelectionTarget | undefined
         ) => readonly StateEffect<unknown>[]
+        /** Additional CodeMirror annotations merged into the dispatched transaction. */
+        annotations?: readonly Annotation<unknown>[]
+        /** Called right before dispatching patches, once `runOp` has succeeded. */
+        beforeDispatch?: (selection: CanvasSelectionTarget | undefined) => void
       }
     ): Promise<boolean> => {
       if (readOnlyReason || busyOpRef.current) {
@@ -903,9 +947,18 @@ export function Overlay({
         const effects = extra?.length ? [...(baseEffects ?? []), ...extra] : baseEffects
 
         if (editorView) {
+          if (editorView.state.doc.toString() !== snapshotText) {
+            anchorRef.current = null
+            const msg = 'Document changed, try again'
+            setOpError(msg)
+            onOpError?.(msg)
+            return false
+          }
+          options?.beforeDispatch?.(outcome.selection)
           const dispatched = dispatchPatches(editorView, outcome.patches, {
             expectedDoc: snapshotText,
-            effects
+            effects,
+            annotations: options?.annotations
           })
           if (!dispatched && (outcome.patches.length > 0 || (effects && effects.length > 0))) {
             anchorRef.current = null
@@ -915,6 +968,7 @@ export function Overlay({
             return false
           }
         } else if (onApplyPatches) {
+          options?.beforeDispatch?.(outcome.selection)
           onApplyPatches(outcome.patches, outcome.nextText)
         }
 
@@ -1643,69 +1697,6 @@ export function Overlay({
     updateSelection
   ])
 
-  // Connection drag listeners
-  const dragFromId = dragConnect?.fromId ?? null
-  useEffect(() => {
-    if (!dragFromId || !containerEl) return
-
-    const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
-      const rect = containerEl.getBoundingClientRect()
-      return {
-        x: clientX - rect.left + containerEl.scrollLeft,
-        y: clientY - rect.top + containerEl.scrollTop
-      }
-    }
-
-    const hitTestNode = (x: number, y: number, excludeId: string): string | null => {
-      const pad = 6
-      for (const [id, box] of nodeBoxes.entries()) {
-        if (id === excludeId) continue
-        if (
-          x >= box.x - pad &&
-          x <= box.x + box.width + pad &&
-          y >= box.y - pad &&
-          y <= box.y + box.height + pad
-        ) {
-          return id
-        }
-      }
-      return null
-    }
-
-    const onPointerMove = (e: PointerEvent): void => {
-      const pt = toLocal(e.clientX, e.clientY)
-      setDragConnect((prev) => {
-        if (!prev) return null
-        return {
-          ...prev,
-          currentX: pt.x,
-          currentY: pt.y,
-          targetId: hitTestNode(pt.x, pt.y, prev.fromId)
-        }
-      })
-    }
-
-    const onPointerUp = (e: PointerEvent): void => {
-      const pt = toLocal(e.clientX, e.clientY)
-      const targetId = hitTestNode(pt.x, pt.y, dragFromId)
-      setDragConnect(null)
-      if (targetId && targetId !== dragFromId) {
-        void executeOp(
-          ops.connect,
-          { from: dragFromId, to: targetId },
-          { anchorNodeId: dragFromId }
-        )
-      }
-    }
-
-    window.addEventListener('pointermove', onPointerMove)
-    window.addEventListener('pointerup', onPointerUp)
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove)
-      window.removeEventListener('pointerup', onPointerUp)
-    }
-  }, [containerEl, dragFromId, executeOp, nodeBoxes, ops.connect])
-
   // Live drag of one node, a multi-selection or a whole subgraph (no re-render per frame)
   useEffect(() => {
     if (!draggingNodeId) return
@@ -2080,6 +2071,7 @@ export function Overlay({
           setConnectFromId(null)
         } else if (dragConnect) {
           e.preventDefault()
+          quickAddDragCleanupRef.current?.()
           setDragConnect(null)
         } else if (openMenu) {
           e.preventDefault()
@@ -2432,40 +2424,50 @@ export function Overlay({
     return true
   }
 
+  const singleNodeId =
+    selection.nodes.length === 1 && selection.edges.length === 0 ? selection.nodes[0] : null
+  const primaryAddSide = flowSide(
+    singleNodeId ? effectiveNodeDirection(model, singleNodeId) : model.direction
+  )
+  const singleNodeBox = singleNodeId ? (nodeBoxes.get(singleNodeId) ?? null) : null
+
   /** Root-SVG-space center and half size of a rendered node (Manual-layout coordinates). */
-  const nodeSvgGeometry = (id: string): { x: number; y: number; hw: number; hh: number } | null => {
-    const el = located?.nodes.get(id)
-    if (!el) return null
-    let hw = 40
-    let hh = 22
-    const gfx = el as Partial<SVGGraphicsElement>
-    if (typeof gfx.getBBox === 'function') {
-      try {
-        const gb = gfx.getBBox()
-        if (gb.width > 0 && gb.height > 0) {
-          hw = gb.width / 2
-          hh = gb.height / 2
+  const nodeSvgGeometry = useCallback(
+    (id: string): QuickAddSvgRect | null => {
+      const el = located?.nodes.get(id)
+      if (!el) return null
+      let hw = 40
+      let hh = 22
+      const gfx = el as Partial<SVGGraphicsElement>
+      if (typeof gfx.getBBox === 'function') {
+        try {
+          const gb = gfx.getBBox()
+          if (gb.width > 0 && gb.height > 0) {
+            hw = gb.width / 2
+            hh = gb.height / 2
+          }
+        } catch {
+          // getBBox is unavailable in headless environments; keep the defaults.
         }
-      } catch {
-        // getBBox is unavailable in headless environments; keep the defaults.
       }
-    }
-    const known = manualPositions?.[id]
-    if (known) return { x: known.x, y: known.y, hw, hh }
-    // Auto: root-SVG centre via the CTM (nodes in subgraphs sit inside translated groups, so their
-    // own `transform` is not root-relative) — the same computation as `seedPositionsFromSvg`.
-    const rootG = (svgRoot?.querySelector('g') ?? svgRoot) as SVGGraphicsElement | null
-    const rootCtm = rootG && typeof rootG.getCTM === 'function' ? rootG.getCTM() : null
-    const nodeCtm = typeof gfx.getCTM === 'function' ? gfx.getCTM() : null
-    if (rootCtm && nodeCtm) {
-      const rel = rootCtm.inverse().multiply(nodeCtm)
-      if (Number.isFinite(rel.e) && Number.isFinite(rel.f)) return { x: rel.e, y: rel.f, hw, hh }
-    }
-    const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(
-      el.getAttribute('transform') ?? ''
-    )
-    return m ? { x: Number(m[1]), y: Number(m[2]), hw, hh } : null
-  }
+      const known = manualPositions?.[id]
+      if (known) return { x: known.x, y: known.y, hw, hh }
+      // Auto: root-SVG centre via the CTM (nodes in subgraphs sit inside translated groups, so their
+      // own `transform` is not root-relative) — the same computation as `seedPositionsFromSvg`.
+      const rootG = (svgRoot?.querySelector('g') ?? svgRoot) as SVGGraphicsElement | null
+      const rootCtm = rootG && typeof rootG.getCTM === 'function' ? rootG.getCTM() : null
+      const nodeCtm = typeof gfx.getCTM === 'function' ? gfx.getCTM() : null
+      if (rootCtm && nodeCtm) {
+        const rel = rootCtm.inverse().multiply(nodeCtm)
+        if (Number.isFinite(rel.e) && Number.isFinite(rel.f)) return { x: rel.e, y: rel.f, hw, hh }
+      }
+      const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(
+        el.getAttribute('transform') ?? ''
+      )
+      return m ? { x: Number(m[1]), y: Number(m[2]), hw, hh } : null
+    },
+    [located, manualPositions, svgRoot]
+  )
 
   /** Starts a live resize of the single selected node from `handle`. */
   const startResize = (handle: ResizeHandle, e: React.PointerEvent): void => {
@@ -2576,8 +2578,8 @@ export function Overlay({
     const free = (x: number, y: number): boolean =>
       !obstacles.some(
         (o) =>
-          Math.abs(o.x - x) < o.hw + NEW_NODE_HALF.hw + COLLISION_MARGIN &&
-          Math.abs(o.y - y) < o.hh + NEW_NODE_HALF.hh + COLLISION_MARGIN
+          Math.abs(o.x - x) < o.hw + QUICK_ADD_NEW_NODE_HALF.hw + COLLISION_MARGIN &&
+          Math.abs(o.y - y) < o.hh + QUICK_ADD_NEW_NODE_HALF.hh + COLLISION_MARGIN
       )
     const step = 2 * MANUAL_GRID_SIZE
     const perp = { x: -dir.y, y: dir.x }
@@ -2597,31 +2599,197 @@ export function Overlay({
     setPositionsEffect.of({ ...clonePositions(manualPositions ?? {}), [newId]: pos })
   ]
 
-  /** Adds a node connected to `nodeId`; in Manual layout it is placed on `side` of it. */
-  const addConnectedNode = (nodeId: string, side: HandleSide): void => {
-    pendingAutoEditRef.current = true
-    const geo = layoutMode === 'manual' && editorView ? nodeSvgGeometry(nodeId) : null
-    let target: { x: number; y: number } | null = null
-    if (geo) {
-      const reachX = geo.hw + NEW_NODE_HALF.hw + NEW_NODE_GAP
-      const reachY = geo.hh + NEW_NODE_HALF.hh + NEW_NODE_GAP
-      const dir = {
-        x: side === 'right' ? 1 : side === 'left' ? -1 : 0,
-        y: side === 'bottom' ? 1 : side === 'top' ? -1 : 0
-      }
-      target = findFreeSpot({ x: geo.x + dir.x * reachX, y: geo.y + dir.y * reachY }, dir)
+  const quickAddInteractive = Boolean(
+    editMode &&
+    singleNodeId &&
+    singleNodeBox &&
+    !inlineEdit &&
+    !draggingNodeId &&
+    !resizingId &&
+    !dragConnect &&
+    !spacePanning &&
+    !openMenu
+  )
+  const quickAddResetKey = quickAddInteractive && singleNodeId ? singleNodeId : ''
+  const [prevQuickAddResetKey, setPrevQuickAddResetKey] = useState(quickAddResetKey)
+  if (quickAddResetKey !== prevQuickAddResetKey) {
+    setPrevQuickAddResetKey(quickAddResetKey)
+    setQuickAddNearSide(null)
+    setQuickAddPointerSide(null)
+    setQuickAddFocusSide(null)
+  }
+  const quickAddHoverSide: HandleSide | null = quickAddPointerSide ?? quickAddFocusSide
+
+  // Proximity detection for the 4 directional quick-add handles around the selected node
+  useEffect(() => {
+    if (!quickAddInteractive || !containerEl || !singleNodeBox) return
+
+    const onPointerMove = (e: PointerEvent): void => {
+      const rect = containerEl.getBoundingClientRect()
+      const px = e.clientX - rect.left + containerEl.scrollLeft
+      const py = e.clientY - rect.top + containerEl.scrollTop
+      const next = detectNearbyQuickAddSide({ x: px, y: py }, singleNodeBox)
+      setQuickAddNearSide((prev) => (prev === next ? prev : next))
     }
-    void executeOp(
-      ops.addNode,
-      { after: nodeId },
-      {
-        anchorNodeId: nodeId,
-        extraEffects: (sel) => {
-          const newId = sel?.nodes?.[0]
-          return target && newId ? positionEffect(newId, target) : []
+
+    const onPointerLeave = (): void => {
+      setQuickAddNearSide((prev) => (prev === null ? prev : null))
+    }
+
+    containerEl.addEventListener('pointermove', onPointerMove)
+    containerEl.addEventListener('pointerleave', onPointerLeave)
+    return () => {
+      containerEl.removeEventListener('pointermove', onPointerMove)
+      containerEl.removeEventListener('pointerleave', onPointerLeave)
+    }
+  }, [containerEl, quickAddInteractive, singleNodeBox])
+
+  const collectSvgObstacles = useCallback((): QuickAddSvgRect[] => {
+    const obstacles: QuickAddSvgRect[] = []
+    for (const id of located?.nodes.keys() ?? []) {
+      const g = nodeSvgGeometry(id)
+      if (g) obstacles.push(g)
+    }
+    return obstacles
+  }, [located, nodeSvgGeometry])
+
+  // Ghost node + connector arrow preview when a quick-add handle is hovered or focused
+  const quickAddGhost = useMemo<QuickAddGhostGeometry | null>(() => {
+    if (!quickAddInteractive || !singleNodeId || !singleNodeBox || !quickAddHoverSide) return null
+
+    let ghostBox: QuickAddBox | null = null
+    if (svgRoot && containerEl) {
+      const geo = nodeSvgGeometry(singleNodeId)
+      const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement | null
+      const ctm = rootG && typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
+      if (geo && ctm) {
+        const det = ctm.a * ctm.d - ctm.b * ctm.c
+        if (Math.abs(det) > 1e-6) {
+          const obstacles = collectSvgObstacles()
+          const targetSvg = computeQuickAddSvgTarget(
+            geo,
+            quickAddHoverSide,
+            obstacles,
+            QUICK_ADD_NEW_NODE_HALF
+          )
+          const rect = containerEl.getBoundingClientRect()
+          const project = (sx: number, sy: number): { x: number; y: number } => ({
+            x: ctm.a * sx + ctm.c * sy + ctm.e - rect.left + containerEl.scrollLeft,
+            y: ctm.b * sx + ctm.d * sy + ctm.f - rect.top + containerEl.scrollTop
+          })
+          const p1 = project(
+            targetSvg.x - QUICK_ADD_NEW_NODE_HALF.hw,
+            targetSvg.y - QUICK_ADD_NEW_NODE_HALF.hh
+          )
+          const p2 = project(
+            targetSvg.x + QUICK_ADD_NEW_NODE_HALF.hw,
+            targetSvg.y + QUICK_ADD_NEW_NODE_HALF.hh
+          )
+          const minX = Math.min(p1.x, p2.x)
+          const minY = Math.min(p1.y, p2.y)
+          const w = Math.abs(p2.x - p1.x)
+          const h = Math.abs(p2.y - p1.y)
+          if (Number.isFinite(minX) && Number.isFinite(minY) && w > 1 && h > 1) {
+            ghostBox = {
+              x: minX,
+              y: minY,
+              width: w,
+              height: h,
+              cx: minX + w / 2,
+              cy: minY + h / 2
+            }
+          }
         }
       }
-    )
+    }
+
+    if (!ghostBox) {
+      ghostBox = fallbackGhostBox(
+        singleNodeBox,
+        quickAddHoverSide,
+        safePanzoomScale(panzoomTransform.scale)
+      )
+    }
+
+    return buildQuickAddGhostGeometry(singleNodeBox, quickAddHoverSide, ghostBox)
+  }, [
+    collectSvgObstacles,
+    containerEl,
+    nodeSvgGeometry,
+    panzoomTransform.scale,
+    quickAddHoverSide,
+    quickAddInteractive,
+    singleNodeBox,
+    singleNodeId,
+    svgRoot
+  ])
+
+  /**
+   * Adds a node connected to `nodeId` in the requested direction:
+   * - Manual mode: places the new node along `side` in one atomic undoable transaction.
+   * - Auto mode + non-flow side: atomically switches to Manual seeded from current rendered positions.
+   * - Auto mode + primary flow side (or headless): stays in Auto layout.
+   */
+  const addConnectedNode = (nodeId: string, side: HandleSide): void => {
+    pendingAutoEditRef.current = true
+    const needsAutoSwitch =
+      layoutMode === 'auto' &&
+      side !== primaryAddSide &&
+      Boolean(editorView && seedManualPositions && onAutoSwitchToManual)
+
+    if (layoutMode === 'manual' && editorView) {
+      const geo = nodeSvgGeometry(nodeId)
+      const target = geo
+        ? computeQuickAddSvgTarget(geo, side, collectSvgObstacles(), QUICK_ADD_NEW_NODE_HALF)
+        : null
+      void executeOp(
+        ops.addNode,
+        { after: nodeId },
+        {
+          anchorNodeId: nodeId,
+          extraEffects: (sel) => {
+            const newId = sel?.nodes?.[0]
+            return target && newId ? positionEffect(newId, target) : []
+          }
+        }
+      )
+      return
+    }
+
+    if (needsAutoSwitch && editorView) {
+      const seeded = seedManualPositions?.() ?? null
+      const geo = nodeSvgGeometry(nodeId)
+      const target =
+        seeded && geo
+          ? computeQuickAddSvgTarget(geo, side, collectSvgObstacles(), QUICK_ADD_NEW_NODE_HALF)
+          : null
+      const beforePos = clonePositions(
+        editorView.state.field(positionsField, false) ?? manualPositions ?? {}
+      )
+      void executeOp(
+        ops.addNode,
+        { after: nodeId },
+        {
+          anchorNodeId: nodeId,
+          annotations: seeded && target ? [isolateHistory.of('full')] : undefined,
+          beforeDispatch: (sel) => {
+            const newId = sel?.nodes?.[0]
+            if (seeded && target && newId) {
+              onAutoSwitchToManual!(beforePos, { ...clonePositions(seeded), [newId]: target })
+            }
+          },
+          extraEffects: (sel) => {
+            const newId = sel?.nodes?.[0]
+            return seeded && target && newId
+              ? [setPositionsEffect.of({ ...clonePositions(seeded), [newId]: target })]
+              : []
+          }
+        }
+      )
+      return
+    }
+
+    void executeOp(ops.addNode, { after: nodeId }, { anchorNodeId: nodeId })
   }
 
   /**
@@ -2654,8 +2822,12 @@ export function Overlay({
 
   // Drag a shape from the sidebar and drop it on the canvas
   const addShapeRef = useRef(addShape)
+  const nodeBoxesRef = useRef(nodeBoxes)
+  const executeOpRef = useRef(executeOp)
   useEffect(() => {
     addShapeRef.current = addShape
+    nodeBoxesRef.current = nodeBoxes
+    executeOpRef.current = executeOp
   })
   useEffect(() => {
     if (!editMode || !containerEl) return
@@ -2681,37 +2853,120 @@ export function Overlay({
     }
   }, [containerEl, editMode])
 
-  const startHandleDrag = (
+  /**
+   * Unified pointer handler on each directional quick-add button:
+   * - Pointer release with movement < QUICK_ADD_DRAG_THRESHOLD falls through to `onClick` (quick-add).
+   * - Dragging >= QUICK_ADD_DRAG_THRESHOLD starts a live drag-to-connect edge from the edge midpoint.
+   */
+  const startQuickAddPointer = (
     fromId: string,
     side: HandleSide,
     box: Box,
     e: React.PointerEvent
   ): void => {
+    if (e.button !== 0 || spacePanning || !containerEl) return
     e.stopPropagation()
     e.preventDefault()
-    const start = handleCoords(box, side)
-    setOpenMenu(null)
-    setDragConnect({
-      fromId,
-      startX: start.x,
-      startY: start.y,
-      currentX: start.x,
-      currentY: start.y,
-      targetId: null
-    })
-  }
+    quickAddDragCleanupRef.current?.()
 
-  const singleNodeId =
-    selection.nodes.length === 1 && selection.edges.length === 0 ? selection.nodes[0] : null
-  // Auto layout: one '+' on the flow-out side (innermost subgraph direction wins); Manual: all four.
-  const primaryAddSide = flowSide(
-    singleNodeId ? effectiveNodeDirection(model, singleNodeId) : model.direction
-  )
-  const visibleAddSides: readonly HandleSide[] =
-    layoutMode === 'manual' ? ADD_SIDES : [primaryAddSide]
-  const addOnTop = layoutMode === 'manual' || primaryAddSide === 'top'
-  const addOnBottom = layoutMode === 'manual' || primaryAddSide === 'bottom'
-  const singleNodeBox = singleNodeId ? (nodeBoxes.get(singleNodeId) ?? null) : null
+    const startClientX = e.clientX
+    const startClientY = e.clientY
+    const startPt = quickAddEdgeMidpoint(box, side)
+    let moved = false
+
+    const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
+      const rect = containerEl.getBoundingClientRect()
+      return {
+        x: clientX - rect.left + containerEl.scrollLeft,
+        y: clientY - rect.top + containerEl.scrollTop
+      }
+    }
+
+    const hitTestNode = (x: number, y: number, excludeId: string): string | null => {
+      const pad = 6
+      for (const [id, nodeBox] of nodeBoxesRef.current.entries()) {
+        if (id === excludeId) continue
+        if (
+          x >= nodeBox.x - pad &&
+          x <= nodeBox.x + nodeBox.width + pad &&
+          y >= nodeBox.y - pad &&
+          y <= nodeBox.y + nodeBox.height + pad
+        ) {
+          return id
+        }
+      }
+      return null
+    }
+
+    const cleanup = (): void => {
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      if (quickAddDragCleanupRef.current === cleanup) {
+        quickAddDragCleanupRef.current = null
+      }
+    }
+
+    const onPointerMove = (ev: PointerEvent): void => {
+      if (!moved) {
+        if (
+          Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) <
+          QUICK_ADD_DRAG_THRESHOLD
+        ) {
+          return
+        }
+        moved = true
+        suppressQuickAddClickRef.current = true
+        suppressNextClickRef.current = true
+        clearQuickAddState()
+        setOpenMenu(null)
+      }
+      const pt = toLocal(ev.clientX, ev.clientY)
+      setDragConnect({
+        fromId,
+        startX: startPt.x,
+        startY: startPt.y,
+        currentX: pt.x,
+        currentY: pt.y,
+        targetId: hitTestNode(pt.x, pt.y, fromId)
+      })
+    }
+
+    const releaseSuppressFlags = (): void => {
+      setTimeout(() => {
+        suppressQuickAddClickRef.current = false
+        suppressNextClickRef.current = false
+      }, 0)
+    }
+
+    const onPointerUp = (ev: PointerEvent): void => {
+      cleanup()
+      if (!moved) return
+      releaseSuppressFlags()
+      const pt = toLocal(ev.clientX, ev.clientY)
+      const targetId = hitTestNode(pt.x, pt.y, fromId)
+      setDragConnect(null)
+      if (targetId && targetId !== fromId) {
+        void executeOpRef.current(
+          ops.connect,
+          { from: fromId, to: targetId },
+          { anchorNodeId: fromId }
+        )
+      }
+    }
+
+    const onPointerCancel = (): void => {
+      cleanup()
+      if (!moved) return
+      releaseSuppressFlags()
+      setDragConnect(null)
+    }
+
+    quickAddDragCleanupRef.current = cleanup
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+  }
 
   const selectionAnchorBox = useMemo(() => {
     if (!editMode) return null
@@ -2771,11 +3026,11 @@ export function Overlay({
 
   const toolbarPos = useMemo(() => {
     if (!selectionAnchorBox) return null
-    // A single selected node carries '+' buttons; keep the toolbar clear of the ones it faces.
+    // A single selected node always carries 4 directional quick-add handles; keep toolbar clear of top/bottom handles.
     const single = selection.nodes.length === 1 && !selection.edges.length
     const multi = selection.nodes.length + (selection.clusters?.length ?? 0) > 1
-    const clearTop = single && addOnTop ? 34 : multi ? 6 : 0
-    const clearBottom = single && addOnBottom ? 34 : 0
+    const clearTop = single ? 20 : multi ? 6 : 0
+    const clearBottom = single ? 28 : 0
     const placeBelow = selectionAnchorBox.y < 72 + clearTop
     const top = placeBelow
       ? Math.min(
@@ -2796,9 +3051,7 @@ export function Overlay({
     selection.clusters?.length,
     selection.edges.length,
     selection.nodes.length,
-    selectionAnchorBox,
-    addOnTop,
-    addOnBottom
+    selectionAnchorBox
   ])
 
   const primaryNode = selection.nodes.length > 0 ? model.nodes.get(selection.nodes[0]) : undefined
@@ -3092,6 +3345,13 @@ export function Overlay({
               )
             })}
 
+            {quickAddGhost && (
+              <g className="canvas-quick-add-ghost-edge" data-testid="quick-add-ghost-edge">
+                <path className="canvas-ghost-arrow-shaft" d={quickAddGhost.shaftPath} />
+                <path className="canvas-ghost-arrow-head" d={quickAddGhost.headPath} />
+              </g>
+            )}
+
             {dragConnect && dragEndPoint && (
               <line
                 className="canvas-connect-preview"
@@ -3103,6 +3363,22 @@ export function Overlay({
               />
             )}
           </svg>
+
+          {/* Ghost node preview when hovering/focusing a directional quick-add handle */}
+          {quickAddGhost && (
+            <div
+              className="canvas-ghost-node"
+              data-testid="quick-add-ghost-node"
+              data-ghost-side={quickAddGhost.side}
+              aria-hidden="true"
+              style={{
+                left: quickAddGhost.box.x,
+                top: quickAddGhost.box.y,
+                width: quickAddGhost.box.width,
+                height: quickAddGhost.box.height
+              }}
+            />
+          )}
 
           {/* Edge label hit boxes */}
           {Array.from(edgeGeoms.entries()).map(([edgeIndex, geom]) => {
@@ -3287,51 +3563,59 @@ export function Overlay({
               ))}
             </>
           )}
-          {singleNodeId && singleNodeBox && !inlineEdit && (
-            <>
-              {(['top', 'right', 'bottom', 'left'] as const).map((side) => {
-                const pt = handleCoords(singleNodeBox, side)
-                return (
-                  <button
-                    key={side}
-                    type="button"
-                    className="canvas-handle panzoom-exclude"
-                    data-handle-side={side}
-                    aria-label={`Connect from ${side} of ${singleNodeId}`}
-                    style={{ left: pt.x, top: pt.y }}
-                    onPointerDown={(e) => startHandleDrag(singleNodeId, side, singleNodeBox, e)}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                )
-              })}
-
-              {visibleAddSides.map((side) => {
-                const addPt = addBtnCoords(singleNodeBox, side)
-                const primary = side === primaryAddSide
-                return (
-                  <button
-                    key={side}
-                    type="button"
-                    className="canvas-add-btn panzoom-exclude"
-                    data-add-side={side}
-                    aria-label={
-                      primary
-                        ? `Add node after ${singleNodeId}`
-                        : `Add node ${side} of ${singleNodeId}`
-                    }
-                    title={`Add connected node (${side})`}
-                    style={{ left: addPt.x, top: addPt.y }}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      addConnectedNode(singleNodeId, side)
-                    }}
-                  >
-                    +
-                  </button>
-                )
-              })}
-            </>
-          )}
+          {singleNodeId &&
+            singleNodeBox &&
+            !inlineEdit &&
+            !draggingNodeId &&
+            !resizingId &&
+            !dragConnect && (
+              <>
+                {QUICK_ADD_SIDES.map((side) => {
+                  const pt = quickAddHandleCoords(singleNodeBox, side)
+                  const primary = side === primaryAddSide
+                  const isActive = quickAddHoverSide === side
+                  const isNearby = !isActive && quickAddNearSide === side
+                  return (
+                    <button
+                      key={side}
+                      type="button"
+                      className={`canvas-quick-add panzoom-exclude${isActive ? ' is-active' : isNearby ? ' is-nearby' : ''}`}
+                      data-add-side={side}
+                      data-handle-side={side}
+                      aria-label={
+                        primary
+                          ? `Add node after ${singleNodeId}`
+                          : `Add node ${side} of ${singleNodeId}`
+                      }
+                      title={`Click to add node (${side}) · Drag to connect`}
+                      style={{ left: pt.x, top: pt.y }}
+                      onMouseEnter={() => setQuickAddPointerSide(side)}
+                      onMouseLeave={() =>
+                        setQuickAddPointerSide((prev) => (prev === side ? null : prev))
+                      }
+                      onFocus={() => setQuickAddFocusSide(side)}
+                      onBlur={() => setQuickAddFocusSide((prev) => (prev === side ? null : prev))}
+                      onPointerDown={(e) =>
+                        startQuickAddPointer(singleNodeId, side, singleNodeBox, e)
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (suppressQuickAddClickRef.current) {
+                          suppressQuickAddClickRef.current = false
+                          return
+                        }
+                        clearQuickAddState()
+                        addConnectedNode(singleNodeId, side)
+                      }}
+                    >
+                      <span className="canvas-quick-add-dot" aria-hidden="true">
+                        <QuickAddArrow side={side} />
+                      </span>
+                    </button>
+                  )
+                })}
+              </>
+            )}
 
           {/* Inline label editor */}
           {inlineEdit && (

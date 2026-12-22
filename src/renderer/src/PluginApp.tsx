@@ -562,6 +562,30 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     [editorView, persistSidecar, readOnly, setLayoutMode, setManualPositions]
   )
 
+  /**
+   * Registers an Auto → Manual transition whose CodeMirror transaction is dispatched by
+   * Overlay (e.g. quick-adding a node on a non-flow side from Auto mode). Runs right before
+   * `view.dispatch` so the synchronous `onPositionsChange` sees Manual mode and persists `after`,
+   * while ONE Cmd+Z reverts both the op and `positionsField` back to `before` → Auto.
+   */
+  const handleAutoSwitchToManual = useCallback(
+    (before: PositionMap, after: PositionMap) => {
+      if (readOnly || layoutModeRef.current === 'manual') return
+      const index = blockIndexRef.current
+      const stored = clonePositions(
+        sidecarRef.current.blocks.find((b) => b.key.index === index)?.nodes ?? {}
+      )
+      layoutModeRef.current = 'manual'
+      setLayoutMode('manual')
+      pushManualSwitch(manualSwitchesRef.current, {
+        before: clonePositions(before),
+        after: clonePositions(after),
+        stored
+      })
+    },
+    [readOnly, setLayoutMode]
+  )
+
   const handleCommitNodeDrag = useCallback(
     (nodeId: string, position: { x: number; y: number }) => {
       if (readOnly) return
@@ -1158,6 +1182,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
                 layoutPickerOpen={layoutPickerOpen}
                 onLayoutPickerOpenChange={setLayoutPickerOpen}
                 onSelectLayout={handleSelectLayout}
+                onAutoSwitchToManual={handleAutoSwitchToManual}
                 onApplyEngineLayout={handleApplyEngineLayout}
                 onResolvedManualPositions={handleResolvedManualPositions}
                 onCommitNodeDrag={handleCommitNodeDrag}
