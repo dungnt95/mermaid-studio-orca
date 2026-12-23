@@ -25,7 +25,6 @@ import {
   computeAnchorPanDelta,
   edgeMidpoint,
   projectBoxWithPanzoom,
-  sampleEdgePathPoints,
   unprojectBoxFromPanzoom,
   type Box,
   type LocateResult,
@@ -328,8 +327,8 @@ function restoreEdgeMarkers(markers: EdgeMarker[]): void {
 type HandleSide = QuickAddSide
 type SubmenuKind = NodeMenuKind | EdgeMenuKind
 interface EdgeGeom {
-  points: Array<{ x: number; y: number }>
-  fallbackBox: Box
+  d: string
+  transform?: string
   labelBox: Box | null
   midpoint: { x: number; y: number }
 }
@@ -535,19 +534,6 @@ function unionBoxes(boxes: readonly Box[]): Box | null {
     cx: minX + width / 2,
     cy: minY + height / 2
   }
-}
-
-function pointsToSvgPath(points: readonly { x: number; y: number }[], fallback: Box): string {
-  if (points.length >= 2) {
-    let d = `M ${points[0].x} ${points[0].y}`
-    for (let i = 1; i < points.length; i++) {
-      d += ` L ${points[i].x} ${points[i].y}`
-    }
-    return d
-  }
-  const x1 = fallback.x
-  const x2 = fallback.x + Math.max(fallback.width, 16)
-  return `M ${x1} ${fallback.cy} L ${x2} ${fallback.cy}`
 }
 
 const CIRCLE_SHAPES = new Set([
@@ -858,9 +844,15 @@ export function Overlay({
       nextNodes.set(nodeId, bbox(el, containerEl))
     }
 
+    const originX = cRect.left - containerEl.scrollLeft
+    const originY = cRect.top - containerEl.scrollTop
     for (const [edgeIndex, pathEl] of located.edgesByIndex.entries()) {
-      const fallbackBox = bbox(pathEl, containerEl)
-      const points = sampleEdgePathPoints(pathEl, containerEl, 16)
+      // Use the rendered path verbatim: sampling cuts across Step corners and flattens curves.
+      const d = pathEl.getAttribute('d') ?? ''
+      const ctm = (pathEl as SVGPathElement).getScreenCTM?.()
+      const transform = ctm
+        ? `matrix(${ctm.a} ${ctm.b} ${ctm.c} ${ctm.d} ${ctm.e - originX} ${ctm.f - originY})`
+        : undefined
       const labelEl = located.edgeLabelsByIndex.get(edgeIndex)
       const rawLabelBox = labelEl ? bbox(labelEl, containerEl) : null
       const labelBox =
@@ -869,7 +861,7 @@ export function Overlay({
         ? { x: labelBox.cx, y: labelBox.cy }
         : edgeMidpoint(pathEl, containerEl)
 
-      nextEdges.set(edgeIndex, { points, fallbackBox, labelBox, midpoint })
+      nextEdges.set(edgeIndex, { d, transform, labelBox, midpoint })
     }
 
     for (const [clusterId, el] of located.clusters.entries()) {
@@ -3417,7 +3409,6 @@ export function Overlay({
             </defs>
 
             {Array.from(edgeGeoms.entries()).map(([edgeIndex, geom]) => {
-              const d = pointsToSvgPath(geom.points, geom.fallbackBox)
               const isSelected = selection.edges.includes(edgeIndex)
               const isHovered = hoveredEdgeIdx === edgeIndex
               const edgeInfo = model.edges[edgeIndex]
@@ -3426,15 +3417,17 @@ export function Overlay({
                 : `Edge ${edgeIndex}`
 
               return (
-                <g key={edgeIndex}>
+                <g key={edgeIndex} transform={geom.transform}>
                   {(isSelected || isHovered) && (
                     <path
-                      d={d}
+                      d={geom.d}
+                      vectorEffect="non-scaling-stroke"
                       className={`canvas-edge-highlight ${isSelected ? 'is-selected' : 'is-hovered'}`}
                     />
                   )}
                   <path
-                    d={d}
+                    d={geom.d}
+                    vectorEffect="non-scaling-stroke"
                     className="canvas-edge-hit panzoom-exclude"
                     role="button"
                     aria-label={edgeLabel}

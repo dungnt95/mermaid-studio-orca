@@ -6,6 +6,7 @@ import type {
   LayoutModelGroup,
   LayoutModelNode,
   Point,
+  RoutePoint,
   Side
 } from '@mermaid-js/core/layout'
 import type { LayoutLoader, RenderResult } from 'mermaid'
@@ -22,7 +23,6 @@ export type PositionMap = Record<string, NodePosition>
 export interface LayoutPositionsInput {
   positions: PositionMap
   seedPositions?: PositionMap
-  edgeCurve?: 'linear' | 'basis'
 }
 
 type Box = LayoutModelNode
@@ -69,16 +69,19 @@ function intersects(a: Box, b: Box, gap = 0): boolean {
     Math.abs(a.y - b.y) < (a.height + b.height) / 2 + gap
   )
 }
-function sideFor(dx: number, dy: number): Side {
-  return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : dy >= 0 ? 'bottom' : 'top'
+function sideFor(box: Box, point: RoutePoint): Side {
+  if (point.axis === 'h') return point.x >= box.x ? 'right' : 'left'
+  return point.y >= box.y ? 'bottom' : 'top'
 }
-function clip(box: Box, toward: Point): Point {
+function clip(box: Box, toward: Point): RoutePoint {
   const dx = toward.x - box.x
   const dy = toward.y - box.y
-  if (!dx && !dy) return { x: box.x + box.width / 2, y: box.y }
-  const scale =
-    1 / Math.max(Math.abs(dx) / (box.width / 2 || 1), Math.abs(dy) / (box.height / 2 || 1))
-  return { x: box.x + dx * scale, y: box.y + dy * scale }
+  if (!dx && !dy) return { x: box.x + box.width / 2, y: box.y, axis: 'h' }
+  // Step and smooth paths must meet the side we actually hit, even on a wide, short node.
+  const xRatio = Math.abs(dx) / (box.width / 2 || 1)
+  const yRatio = Math.abs(dy) / (box.height / 2 || 1)
+  const scale = 1 / Math.max(xRatio, yRatio)
+  return { x: box.x + dx * scale, y: box.y + dy * scale, axis: xRatio >= yRatio ? 'h' : 'v' }
 }
 function titleFor(group: LayoutGraph['groups'][number], box: Box): Point {
   const at = group.titlePosition ?? 'top-center'
@@ -222,27 +225,24 @@ function compute(graph: LayoutGraph, input: LayoutPositionsInput): Computed {
           y: source.y - source.height / 2 - 35 - index * 18
         }
       : middle
-    const start = loop ? { x: source.x + source.width / 2, y: source.y } : clip(source, via)
-    const end = loop ? { x: source.x, y: source.y - source.height / 2 } : clip(target, via)
-    const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v'
-    const points: LayoutModelEdge['points'] =
-      loop || parallel
-        ? [
-            { ...start, axis },
-            { ...via, axis },
-            { ...end, axis }
-          ]
-        : [
-            { ...start, axis },
-            { ...end, axis }
-          ]
+    const start: RoutePoint = loop
+      ? { x: source.x + source.width / 2, y: source.y, axis: 'h' }
+      : clip(source, via)
+    const end: RoutePoint = loop
+      ? { x: source.x, y: source.y - source.height / 2, axis: 'v' }
+      : clip(target, via)
+    const points = [start]
+    if (loop || parallel) {
+      points.push({ ...via, axis: start.axis })
+    } else if (start.axis !== end.axis) {
+      // Each leg has one axis. Split on the straight line to preserve Linear geometry.
+      points.push({ x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, axis: start.axis })
+    }
+    points.push(end)
+    // A layout-level curve would override Mermaid's per-edge and diagram curve settings.
     const result: LayoutModelEdge = {
       points,
-      ports: {
-        source: sideFor(start.x - source.x, start.y - source.y),
-        target: sideFor(end.x - target.x, end.y - target.y)
-      },
-      curve: input.edgeCurve === 'basis' ? 'curved' : 'linear'
+      ports: { source: sideFor(source, start), target: sideFor(target, end) }
     }
     function label(
       size: { width: number; height: number } | undefined,

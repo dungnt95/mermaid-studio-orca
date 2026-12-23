@@ -27,6 +27,28 @@ describe('studio fixed layout', () => {
     expect(a.x - a.width / 2).toBeGreaterThanOrEqual(0)
     expect(model.edges.get('e')!.points).toHaveLength(2)
   })
+  it('routes stepped arrows into the face of wide nodes, not along their border', () => {
+    const positions = {
+      A: { x: 0, y: 0, w: 160, h: 40 },
+      B: { x: 400, y: -200, w: 160, h: 40 }
+    }
+    const model = studioFixedLayout(graph, { options: { studioFixed: { positions } } })
+    const edge = model.edges.get('e')!
+    expect(edge.ports).toEqual({ source: 'top', target: 'bottom' })
+    expect(edge.points.at(-1)?.axis).toBe('v')
+  })
+  it('keeps a straight route when the two endpoint faces need different approach axes', () => {
+    const positions = {
+      A: { x: 0, y: 0, w: 40, h: 80 },
+      B: { x: 400, y: 200, w: 160, h: 40 }
+    }
+    const model = studioFixedLayout(graph, { options: { studioFixed: { positions } } })
+    const { ports, points } = model.edges.get('e')!
+    expect(ports).toEqual({ source: 'right', target: 'top' })
+    expect(points[1].axis).toBe('h')
+    expect(points.at(-1)?.axis).toBe('v')
+    for (const p of points) expect(p.y - points[0].y).toBeCloseTo((p.x - points[0].x) / 2)
+  })
   it('places new seeded nodes relative to moved anchors', () => {
     const model = studioFixedLayout(graph, {
       options: {

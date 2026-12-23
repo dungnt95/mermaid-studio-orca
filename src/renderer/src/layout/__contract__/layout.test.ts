@@ -37,6 +37,54 @@ describe('v13 layout contract', () => {
     expect(model.edges.get('ab')!.points).not.toEqual(model.edges.get('ab2')!.points)
     expect(model.edges.get('loop')!.points.length).toBeGreaterThan(2)
   })
+  it('renders explicit curves independently on diagonal edges', async () => {
+    await mermaid.registerPlugins([studioFixedLoader])
+    const render = async (firstCurve: string, secondCurve: string): Promise<[string, string]> => {
+      const result = await withLayoutPositions(
+        {
+          positions: {
+            A: { x: 0, y: 0 },
+            B: { x: 240, y: 120 },
+            C: { x: 0, y: 300 },
+            D: { x: 240, y: 420 }
+          }
+        },
+        () =>
+          mermaid.render(
+            `curves-${firstCurve}-${secondCurve}`,
+            `flowchart LR
+A first@--> B
+C second@--> D
+first@{ curve: ${firstCurve} }
+second@{ curve: ${secondCurve} }`,
+            { config: { layout: 'studio-fixed' } }
+          )
+      )
+      const path = (id: string): string => {
+        const d = result.svg.match(
+          new RegExp(
+            `<g class="edge flowchart-link[^"]*" data-id="${id}"[^>]*>\\s*<path[^>]*\\sd="([^"]+)"`
+          )
+        )?.[1]
+        expect(d).toBeTruthy()
+        return d!
+      }
+      return [path('first'), path('second')]
+    }
+
+    const [linear, before] = await render('linear', 'stepBefore')
+    const [step, beforeWithStep] = await render('step', 'stepBefore')
+    const [basis, beforeWithBasis] = await render('basis', 'stepBefore')
+    const [linearWithAfter, after] = await render('linear', 'stepAfter')
+
+    expect(linear).not.toMatch(/[CQ]/)
+    expect(step.match(/L/g)?.length ?? 0).toBeGreaterThan(linear.match(/L/g)?.length ?? 0)
+    expect(basis).toMatch(/C/)
+    expect(beforeWithStep).toBe(before)
+    expect(beforeWithBasis).toBe(before)
+    expect(linearWithAfter).toBe(linear)
+    expect(after).not.toBe(before)
+  })
   it('registers through v13 and applies sizes to real SVG shapes including hand-drawn', async () => {
     await mermaid.registerPlugins([studioFixedLoader, handDrawn])
     for (const hand of [false, true]) {
