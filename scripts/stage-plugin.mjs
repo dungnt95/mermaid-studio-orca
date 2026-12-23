@@ -196,6 +196,9 @@ for (const [i, nf] of (manifest.contributes?.newFiles ?? []).entries()) {
   if (typeof nf?.template === 'string') {
     manifestRefs.push([`contributes.newFiles[${i}].template`, nf.template])
   }
+  if (typeof nf?.icon === 'string') {
+    manifestRefs.push([`contributes.newFiles[${i}].icon`, nf.icon])
+  }
 }
 const editorEntries = []
 for (const [i, ed] of (manifest.contributes?.customEditors ?? []).entries()) {
@@ -220,6 +223,17 @@ for (const name of OPTIONAL_TOP_FILES) {
   const st = lstatSync(abs)
   if (st.isSymbolicLink()) fail(`symlink not allowed in plugin root: ${name}`)
   if (st.isFile()) files.add(name)
+}
+
+// The README can show more images than Orca's six gallery slots.
+if (files.has('README.md')) {
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+  for (const [, path] of readme.matchAll(/!\[[^\]]*\]\((media\/[\w-]+\.png)\)/g)) {
+    if (files.has(path)) continue
+    const { rel, abs } = resolveInsideRoot(path, 'README image')
+    assertRegularFile(abs, 'README image', rel)
+    files.add(rel)
+  }
 }
 
 const editorDir = join(root, 'editor')

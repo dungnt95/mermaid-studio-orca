@@ -11,6 +11,18 @@ const DEFAULT_MERMAID = `flowchart TD
   D --> B
 `
 
+const DEFAULT_JSON = `{
+  "name": "Mermaid Studio",
+  "features": ["diagrams", "visualization"]
+}
+`
+
+const DEFAULT_YAML = `name: Mermaid Studio
+features:
+  - diagrams
+  - visualization
+`
+
 const DEFAULT_MARKDOWN = `# Mermaid Studio
 
 \`\`\`mermaid
@@ -37,9 +49,12 @@ export function createDevHost(fileKind: FileKind): StudioHost {
   let fileText =
     typeof window.__studioDevInitial === 'string'
       ? window.__studioDevInitial
-      : fileKind === 'mermaid'
-        ? DEFAULT_MERMAID
-        : DEFAULT_MARKDOWN
+      : {
+          mermaid: DEFAULT_MERMAID,
+          markdown: DEFAULT_MARKDOWN,
+          json: DEFAULT_JSON,
+          yaml: DEFAULT_YAML
+        }[fileKind]
   const initial = splitEmbeddedLayout(fileText, fileKind)
   let base: DocValue = initial
   let draft: DocValue | null = null

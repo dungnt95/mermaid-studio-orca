@@ -1,14 +1,14 @@
 import { highlightTree } from '@lezer/highlight'
 import { describe, expect, it } from 'vitest'
-import { mermaidHighlightStyle, mermaidStreamLanguage } from './highlight'
+import { mermaidHighlightStyle, mermaidLanguage, mermaidStreamLanguage } from './highlight'
 
 interface TokenSpan {
   text: string
   cls: string
 }
 
-function tokenize(code: string): TokenSpan[] {
-  const tree = mermaidStreamLanguage.parser.parse(code)
+function tokenize(code: string, kind?: 'json' | 'yaml'): TokenSpan[] {
+  const tree = (kind ? mermaidLanguage(kind).language : mermaidStreamLanguage).parser.parse(code)
   const out: TokenSpan[] = []
   highlightTree(tree, mermaidHighlightStyle, (from, to, cls) => {
     out.push({ text: code.slice(from, to), cls })
@@ -21,6 +21,28 @@ function classFor(tokens: TokenSpan[], text: string): string | undefined {
 }
 
 describe('highlight.ts', () => {
+  it('highlights embedded and raw data and architecture syntax', () => {
+    for (const code of [
+      'json\n{"name": "test", "enabled": true, "count": 42}',
+      '{"name": "test", "enabled": true, "count": 42}'
+    ]) {
+      const tokens = tokenize(code, code.startsWith('json') ? undefined : 'json')
+      expect(classFor(tokens, '"name"')).toBe('cm-mm-prop')
+      expect(classFor(tokens, '"test"')).toBe('cm-mm-string')
+      expect(classFor(tokens, 'true')).toBe('cm-mm-atom')
+      expect(classFor(tokens, '42')).toBe('cm-mm-number')
+    }
+    const yaml = tokenize("name: 'test'\nenabled: false", 'yaml')
+    expect(classFor(yaml, 'name')).toBe('cm-mm-prop')
+    expect(classFor(yaml, "'test'")).toBe('cm-mm-string')
+    expect(classFor(yaml, 'false')).toBe('cm-mm-atom')
+    const arch = tokenize('architecture\nservice api in cloud\napi:R --> L:db{group}')
+    expect(classFor(arch, 'architecture')).toBe('cm-mm-header')
+    expect(classFor(arch, 'service')).toBe('cm-mm-keyword')
+    expect(classFor(arch, ':R')).toBe('cm-mm-atom')
+    expect(classFor(arch, '{group}')).toBe('cm-mm-atom')
+  })
+
   it('highlights diagram headers and direction tokens', () => {
     const tokens = tokenize('flowchart LR\nsequenceDiagram\ngraph TB')
     expect(classFor(tokens, 'flowchart')).toBe('cm-mm-header')

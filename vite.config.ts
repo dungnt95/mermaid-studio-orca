@@ -39,8 +39,15 @@ function thirdPartyNotices(rootCopy: string): Plugin {
           const pj = join(m[1], 'package.json')
           if (!existsSync(pj)) continue
           const pkg = JSON.parse(readFileSync(pj, 'utf8'))
-          const file = readdirSync(m[1]).find((f) => /^(licen[sc]e|copying|notice)(\.|$)/i.test(f))
-          const text = file ? readFileSync(join(m[1], file), 'utf8').trim() : '(no license file shipped; see the package repository)'
+          // Some packages embed dependencies directly in dist/ (e.g. Mermaid's MathJax engine).
+          // These notices are separate from their own license and invisible to the module graph.
+          const files = readdirSync(m[1], { withFileTypes: true })
+            .filter((f) => f.isFile() && /^(licen[sc]e|copying|notice|third_party_notices)(\.|$)/i.test(f.name))
+            .map((f) => f.name)
+            .sort()
+          const text = files.length
+            ? files.map((f) => readFileSync(join(m[1], f), 'utf8').trim()).join('\n\n')
+            : '(no license file shipped; see the package repository)'
           let license = licenseOf(pkg)
           // Some packages omit the manifest field; fall back to the license text header.
           if (license === 'UNKNOWN' && /^\s*(The )?MIT License/i.test(text)) license = 'MIT'
@@ -66,6 +73,12 @@ function thirdPartyNotices(rootCopy: string): Plugin {
         '| Package | Version | License |',
         '| --- | --- | --- |',
         ...list.map((p) => `| ${p.name} | ${p.version} | ${p.license} |`),
+        '',
+        '## Offline architecture icons',
+        '',
+        '```text',
+        readFileSync(resolve(__dirname, 'src/renderer/src/canvas/architecture/ICON_LICENSES.txt'), 'utf8').trim(),
+        '```',
         '',
         '## License texts',
         '',
@@ -98,7 +111,9 @@ export default defineConfig({
     rollupOptions: {
       input: {
         mmd: resolve(__dirname, 'src/renderer/mmd.html'),
-        md: resolve(__dirname, 'src/renderer/md.html')
+        md: resolve(__dirname, 'src/renderer/md.html'),
+        json: resolve(__dirname, 'src/renderer/json.html'),
+        yaml: resolve(__dirname, 'src/renderer/yaml.html')
       }
     }
   }

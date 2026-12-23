@@ -1,6 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import type { ComponentType, ReactNode } from 'react'
 import type { PanzoomTransform } from './adapter'
+import type { DataKind } from '../../../core/dataDoc'
+import { ArchitectureOverlay } from './architecture/ArchitectureOverlay'
+import { DataOverlay } from './data/DataOverlay'
 import { MindmapOverlay } from './mindmap/MindmapOverlay'
 import { SequenceOverlay } from './sequence/SequenceOverlay'
 import { StateOverlay } from './state/StateOverlay'
@@ -14,6 +17,8 @@ import { StateOverlay } from './state/StateOverlay'
 export interface DiagramOverlayProps {
   /** Current diagram source (the selected block in Markdown files). */
   text: string
+  cursorOffset?: number
+  dataKind?: DataKind
   /** Rendered Mermaid SVG of `text`, null while rendering or on error. */
   svgRoot: SVGSVGElement | null
   /** `.preview-viewport` element; overlays position themselves inside it. */
@@ -41,7 +46,9 @@ export interface DiagramEditor {
 export const DIAGRAM_EDITORS: readonly DiagramEditor[] = [
   { kinds: ['sequenceDiagram'], Overlay: SequenceOverlay },
   { kinds: ['stateDiagram', 'stateDiagram-v2'], Overlay: StateOverlay },
-  { kinds: ['mindmap'], Overlay: MindmapOverlay }
+  { kinds: ['mindmap'], Overlay: MindmapOverlay },
+  { kinds: ['architecture', 'architecture-beta'], Overlay: ArchitectureOverlay },
+  { kinds: ['json', 'json-beta', 'yaml', 'yaml-beta'], Overlay: DataOverlay }
 ]
 
 export function diagramEditorFor(kind: string): DiagramEditor | null {

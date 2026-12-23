@@ -34,6 +34,16 @@ function layoutFor(
   }
 }
 
+describe.each(['json', 'yaml'] as const)('raw %s documents', (kind) => {
+  it('preserves layout-like content and ignores layout on write', () => {
+    const text =
+      '---\r\nmermaid-studio-layout: {"version":1,"blocks":[]}\r\n---\r\n```mermaid\r\nflowchart TD\r\nA --> B\r\n%% studio-layout: v2;n=A:1,2\r\n```\r\n'
+    const layout = layoutFor([{ index: 0, text: FLOW, pos: { A: { x: 1, y: 2 } } }])
+    expect(splitEmbeddedLayout(text, kind)).toEqual({ text, layout: null })
+    expect(joinEmbeddedLayout({ text, layout }, kind)).toBe(text)
+  })
+})
+
 describe('.mmd', () => {
   it('passes through text without layout', () => {
     expect(splitEmbeddedLayout(FLOW, 'mermaid')).toEqual({ text: FLOW, layout: null })

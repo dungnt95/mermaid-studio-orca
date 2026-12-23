@@ -63,7 +63,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function collectNodeElements(svg: SVGSVGElement | null): Map<number, Element> {
   const out = new Map<number, Element>()
   if (!svg) return out
-  const groups = svg.querySelectorAll('g.node')
+  const groups = svg.querySelectorAll('g.mindmap-node, g.node')
   groups.forEach((el, order) => {
     const m = NODE_ID.exec(el.id)
     out.set(m ? Number(m[1]) : order, el)
@@ -322,7 +322,7 @@ export function MindmapOverlay({
       const el = nodeEls.get(index)
       if (!node) return
       const label =
-        el?.querySelector('.nodeLabel') ??
+        el?.querySelector('.mindmap-node-label, .nodeLabel') ??
         el?.querySelector('foreignObject div') ??
         el?.querySelector('text')
       const cs = label ? getComputedStyle(label) : null

@@ -1,8 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import Panzoom from '@panzoom/panzoom'
 import type { PanzoomObject } from '@panzoom/panzoom'
-import mermaid from 'mermaid'
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { resizeLabels } from '../resizeLabels'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { wrapDataDocument, type DataKind } from '../../../core/dataDoc'
 import { compareModel, extractDb, type ExtractedFlowDb, type FlowModel } from '../../../core/flow'
 import type { LayoutMode } from '../../../core/layout'
 import * as flowOps from '../../../core/ops'
@@ -10,20 +11,11 @@ import {
   Overlay,
   locate,
   type CanvasSelection,
-  type FlowDbLike,
   type LocateResult,
   type OverlayProps,
   type PanzoomTransform
 } from '../canvas'
-import {
-  STUDIO_FIXED_LAYOUT,
-  clearLayoutPositions,
-  registerStudioFixed,
-  seedPositionsFromSvg,
-  setLayoutPositions,
-  type DiagramDbLike,
-  type PositionMap
-} from '../layout'
+import { STUDIO_FIXED_LAYOUT, seedPositionsFromSvg, type PositionMap } from '../layout'
 import { computeEngineLayout } from '../canvas/engineLayout'
 import { renderMermaid } from '../mermaidRender'
 import { shortcutKeys } from '../shortcuts'
@@ -53,6 +45,8 @@ export interface PreviewPaneHandle {
 interface PreviewPaneProps {
   tabId: string
   text: string
+  dataKind?: DataKind
+  cursorOffset?: number
   diagramKind: string
   flowModel?: FlowModel
   settings: PreviewSettings
@@ -98,6 +92,8 @@ function isFlowchartKind(kind: string): boolean {
 export function PreviewPane({
   tabId,
   text,
+  dataKind,
+  cursorOffset,
   diagramKind,
   flowModel,
   settings,
@@ -142,7 +138,6 @@ export function PreviewPane({
   const flowModelRef = useRef<FlowModel | undefined>(flowModel)
   const diagramKindRef = useRef<string>(diagramKind)
   const dagreSeedsByTabRef = useRef<Map<string, PositionMap>>(new Map())
-  const lastDbRef = useRef<DiagramDbLike | null>(null)
   const prevRenderKeyRef = useRef<{ tabId: string; text: string }>({ tabId, text })
   const onResolvedManualRef = useRef(onResolvedManualPositions)
   const onHasSvgChangeRef = useRef(onHasSvgChange)
@@ -181,7 +176,27 @@ export function PreviewPane({
   const effectiveTheme = resolveDiagramTheme(settings.theme, appearance)
   const canvasSurface = resolveCanvasSurface(effectiveTheme)
 
-  const estimatedNodeCount = flowModel?.nodes.size ?? text.split('\n').length
+  const isData = /^(json|yaml)(-beta)?$/.test(diagramKind)
+  const isArchitecture = diagramKind === 'architecture' || diagramKind === 'architecture-beta'
+  const source = useMemo(
+    () => (dataKind ? wrapDataDocument(text, dataKind).mermaidSource : text),
+    [text, dataKind]
+  )
+  // A fold is a view, never a CodeMirror edit. Mermaid writes view directives to this
+  // temporary copy (before YAML, after JSON); discard them when the real source changes.
+  const [fold, setFold] = useState<{ tabId: string; base: string; source: string }>()
+  const [depthChoice, setDepthChoice] = useState<{ tabId: string; depth: number }>()
+  const renderSource =
+    isData && fold?.tabId === tabId && fold.base === source ? fold.source : source
+  const estimatedNodeCount = useMemo(() => {
+    if (flowModel) return flowModel.nodes.size
+    let count = 1
+    // Count entries in minified arrays and objects as well as block-style YAML.
+    const entry = isData ? /:|,(?!\s*"[^"\n]*"\s*:)|^[ \t]*-\s/gm : /\n/g
+    while (entry.test(text) && count <= 250) count++
+    return count
+  }, [text, isData, flowModel])
+  const depth = depthChoice?.tabId === tabId ? depthChoice.depth : estimatedNodeCount > 80 ? 2 : 0
   const renderDelayMs = estimatedNodeCount > 250 ? 750 : estimatedNodeCount > 120 ? 450 : 200
   const activeAutoLayout = frontmatterLayout ?? effectiveLayout
   const showLargeElkWarning = activeAutoLayout === 'elk' && estimatedNodeCount > 120
@@ -230,9 +245,7 @@ export function PreviewPane({
 
   const seedCurrentSvgPositions = useCallback((): PositionMap | null => {
     const svgEl = svgHostRef.current?.querySelector('svg')
-    if (svgEl && lastDbRef.current) {
-      return seedPositionsFromSvg(svgEl, lastDbRef.current)
-    }
+    if (svgEl) return seedPositionsFromSvg(svgEl)
     return dagreSeedsByTabRef.current.get(tabId) ?? null
   }, [tabId])
   useImperativeHandle(
@@ -433,7 +446,7 @@ export function PreviewPane({
   // Debounced Mermaid render with a longer quiet period for large diagrams.
   useEffect(() => {
     const seq = ++renderSeqRef.current
-    const trimmed = text.trim()
+    const trimmed = renderSource.trim()
 
     const prevKey = prevRenderKeyRef.current
     const onlyLayoutChanged = prevKey.tabId === tabId && prevKey.text === text && Boolean(trimmed)
@@ -444,7 +457,6 @@ export function PreviewPane({
       if (seq !== renderSeqRef.current) return
       if (!trimmed) {
         if (svgHostRef.current) svgHostRef.current.innerHTML = ''
-        lastDbRef.current = null
         onHasSvgChangeRef.current?.(false)
         setRenderResult({
           tabId,
@@ -464,30 +476,51 @@ export function PreviewPane({
       const renderId = `ms-svg-${seq}-${Date.now()}`
 
       try {
-        if (useStudioFixed) {
-          registerStudioFixed(mermaid)
-          setLayoutPositions(renderId, {
-            positions: manualPositions,
-            seedPositions: dagreSeedsByTabRef.current.get(tabId)
-          })
-        }
-
-        const { svg, bindFunctions } = await renderMermaid(renderId, text, {
+        const config = {
           look: settings.look,
           theme: effectiveTheme,
-          flowchart: {},
-          layout: useStudioFixed ? STUDIO_FIXED_LAYOUT : activeAutoLayout
-        })
-
+          ...(settings.themeVariables && { themeVariables: settings.themeVariables }),
+          ...(isData && depth ? { json: { collapseDepth: depth } } : {}),
+          layout: useStudioFixed
+            ? STUDIO_FIXED_LAYOUT
+            : activeAutoLayout === 'elk'
+              ? 'elk'
+              : isArchitecture
+                ? 'compass'
+                : undefined
+        }
+        const manual = useStudioFixed
+          ? { positions: manualPositions, seedPositions: dagreSeedsByTabRef.current.get(tabId) }
+          : undefined
+        let result = await renderMermaid(renderId, renderSource, config, manual)
         if (seq !== renderSeqRef.current) return
         const host = svgHostRef.current
         let svgEl: SVGSVGElement | null = null
         if (host) {
-          host.innerHTML = svg
-          if (bindFunctions && !isFlow) {
-            bindFunctions(host)
-          }
+          host.innerHTML = result.svg
           svgEl = host.querySelector('svg')
+          if (svgEl && manual) {
+            const taller = resizeLabels(svgEl, manual.positions)
+            if (taller) {
+              // Re-route against the actual wrapped height, without writing to the file on open.
+              result = await renderMermaid(renderId, text, config, { ...manual, positions: taller })
+              if (seq !== renderSeqRef.current) return
+              host.innerHTML = result.svg
+              svgEl = host.querySelector('svg')
+              if (svgEl) resizeLabels(svgEl, taller)
+            }
+          }
+          result.bindFunctions?.(
+            host,
+            isData
+              ? {
+                  source: renderSource,
+                  rerender: async (next: string) => {
+                    if (seq === renderSeqRef.current) setFold({ tabId, base: source, source: next })
+                  }
+                }
+              : undefined
+          )
           if (svgEl) {
             const vb = svgEl.getAttribute('viewBox')
             if (vb) {
@@ -520,15 +553,10 @@ export function PreviewPane({
 
         if (svgEl && isFlow) {
           try {
-            const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
-            if (seq !== renderSeqRef.current) return
-            const db = diag.db as unknown as FlowDbLike & DiagramDbLike
-            lastDbRef.current = db
-            located = locate(svgEl, db, svgEl.getAttribute('id') ?? undefined)
             extractedDb = await extractDb(text)
             if (seq !== renderSeqRef.current) return
-
-            const renderedPositions = seedPositionsFromSvg(svgEl, db)
+            located = locate(svgEl, extractedDb, svgEl.getAttribute('id') ?? undefined)
+            const renderedPositions = seedPositionsFromSvg(svgEl)
             if (!useStudioFixed) {
               dagreSeedsByTabRef.current.set(tabId, renderedPositions)
             } else {
@@ -555,8 +583,6 @@ export function PreviewPane({
           } catch (gateErr) {
             gateReason = gateErr instanceof Error ? gateErr.message : String(gateErr)
           }
-        } else {
-          lastDbRef.current = null
         }
 
         onHasSvgChangeRef.current?.(Boolean(svgEl))
@@ -571,7 +597,12 @@ export function PreviewPane({
         })
       } catch (err) {
         if (seq !== renderSeqRef.current) return
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg =
+          err instanceof Error && 'shortMessage' in err
+            ? String(err.shortMessage)
+            : err instanceof Error
+              ? err.message
+              : String(err)
         setRenderResult((prev) => ({
           tabId,
           hasSvg: prev.tabId === tabId ? prev.hasSvg : false,
@@ -582,9 +613,6 @@ export function PreviewPane({
           gateReason: prev.tabId === tabId ? prev.gateReason : null
         }))
       } finally {
-        if (useStudioFixed) {
-          clearLayoutPositions(renderId)
-        }
         if (seq === renderSeqRef.current) {
           setIsRendering(false)
         }
@@ -592,11 +620,17 @@ export function PreviewPane({
     }, delayMs)
 
     return () => {
+      renderSeqRef.current = seq + 1
       window.clearTimeout(timer)
     }
   }, [
     tabId,
     text,
+    source,
+    renderSource,
+    depth,
+    isData,
+    isArchitecture,
     settings,
     activeAutoLayout,
     appearance,
@@ -637,7 +671,11 @@ export function PreviewPane({
                 ? 'Manual'
                 : activeAutoLayout === 'elk'
                   ? 'Balanced'
-                  : 'Layered'}
+                  : isArchitecture
+                    ? 'Compass'
+                    : isData
+                      ? 'Tree'
+                      : 'Layered'}
             </span>
           )}
           {showLargeElkWarning && (
@@ -647,6 +685,27 @@ export function PreviewPane({
           )}
         </div>
         <div className="preview-controls">
+          {isData && (
+            <div className="layout-mode-segmented" role="group" aria-label="Tree depth">
+              <span className="preview-status-text">Depth:</span>
+              {[1, 2, 3, 0].map((n) => (
+                <button
+                  type="button"
+                  key={n}
+                  aria-label={`Depth ${n || 'All'}`}
+                  aria-pressed={depth === n}
+                  className={`layout-seg-btn${depth === n ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setFold(undefined)
+                    setDepthChoice({ tabId, depth: n })
+                    fittedTabsRef.current.delete(tabId)
+                  }}
+                >
+                  {n || 'All'}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             className="mini-btn"
@@ -738,6 +797,8 @@ export function PreviewPane({
             return (
               <KindOverlay
                 text={text}
+                dataKind={dataKind}
+                cursorOffset={cursorOffset}
                 svgRoot={renderResult.tabId === tabId ? renderResult.svgEl : null}
                 containerEl={viewportEl}
                 panzoomTransform={panzoomTransform}
@@ -813,13 +874,11 @@ export function PreviewPane({
             Manual layout · saved in the diagram as a comment · GitHub/Obsidian show Auto
           </div>
         )}
-        {!hasValidSvg && !text.trim() && (
+        {!hasValidSvg && !source.trim() && (
           <div className="preview-placeholder">Write Mermaid code to preview…</div>
         )}
         {!hasValidSvg && renderError && (
-          <div className="preview-placeholder is-error">
-            Unable to render diagram. Fix syntax errors to preview.
-          </div>
+          <div className="preview-placeholder is-error">{renderError}</div>
         )}
       </div>
     </section>

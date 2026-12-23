@@ -1,49 +1,37 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-const state = vi.hoisted(() => ({
-  config: {} as Record<string, unknown>,
-  seen: [] as Array<{ id: string; layout: unknown }>
-}))
-
-vi.mock('mermaid', () => ({
-  default: {
-    initialize: (c: Record<string, unknown>) => {
-      state.config = c
-    },
-    render: async (id: string) => {
-      // Yield so an overlapping call would get the chance to re-initialize mid-render.
-      await new Promise((r) => setTimeout(r, 5))
-      state.seen.push({ id, layout: state.config.layout })
-      return { svg: `<svg id="${id}"/>` }
-    }
-  }
-}))
-
+import type { RenderResult } from 'mermaid'
+import { describe, expect, it } from 'vitest'
 import { renderMermaid } from './mermaidRender'
 
+const flow = 'flowchart LR\n A[Start] --> B[Finish]'
+const manual = (id: string, width: number): Promise<RenderResult> =>
+  renderMermaid(
+    id,
+    flow,
+    { layout: 'studio-fixed' },
+    {
+      positions: { A: { x: 0, y: 0, w: width, h: 80 }, B: { x: 400, y: 0 } }
+    }
+  )
+
 describe('renderMermaid', () => {
-  beforeEach(() => {
-    state.seen = []
-  })
-
-  it('renders overlapping calls one at a time, each with its own config', async () => {
+  it('isolates concurrent manual layouts from each other and auto layout', async () => {
     const [a, b, c] = await Promise.all([
-      renderMermaid('a', 'x', { layout: 'dagre' }),
-      renderMermaid('b', 'x', { layout: 'elk' }),
-      renderMermaid('c', 'x', { layout: 'studio-fixed' })
+      manual('a', 213),
+      renderMermaid('b', flow, { layout: 'elk' }),
+      manual('c', 321)
     ])
-    expect([a.svg, b.svg, c.svg]).toEqual(['<svg id="a"/>', '<svg id="b"/>', '<svg id="c"/>'])
-    expect(state.seen).toEqual([
-      { id: 'a', layout: 'dagre' },
-      { id: 'b', layout: 'elk' },
-      { id: 'c', layout: 'studio-fixed' }
-    ])
+    expect(a.svg).toMatch(/data-id="A"[^>]*><rect [^>]*width="213"/)
+    expect(c.svg).toMatch(/data-id="A"[^>]*><rect [^>]*width="321"/)
+    expect(b.svg).toContain('data-ast="n:A"')
+    expect(b.warnings.map((w) => w.code)).not.toContain('ELK_NOT_INSTALLED')
+    expect(b.svg).not.toContain('data-studio-offset')
+    expect(b.svg).not.toContain('var(--')
   })
 
-  it('keeps the queue alive after a failed render', async () => {
-    const bad = renderMermaid('bad', 'x', { layout: 'elk' })
-    state.seen = []
-    await bad
-    await expect(renderMermaid('ok', 'x', { layout: 'dagre' })).resolves.toBeTruthy()
+  it('clears the scoped layout and keeps the queue alive after a failed render', async () => {
+    await expect(
+      renderMermaid('bad', 'flowchart LR\nA[', { layout: 'studio-fixed' }, { positions: {} })
+    ).rejects.toMatchObject({ code: 'SYNTAX' })
+    expect((await manual('ok', 257)).svg).toContain('width="257"')
   })
 })

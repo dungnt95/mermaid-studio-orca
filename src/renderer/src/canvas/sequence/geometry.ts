@@ -44,24 +44,20 @@ function unionBox(a: Box, b: Box | undefined): Box {
 }
 
 /**
- * Maps Mermaid's sequence SVG back onto the model. Every rendered element carries
- * `data-et` + `data-id` (`iN` = index in Mermaid's message list), so the mapping goes through
- * the statements' `dbIndex` instead of counting elements. Returns null when the SVG does not
- * match the model (a render of different text is still on screen).
+ * Maps Mermaid's sequence SVG back onto the model. Mermaid v13 renders participants, messages,
+ * notes and fragments in separate groups, each in source order. Returns null when the SVG does
+ * not match the model (a render of different text is still on screen).
  */
 export function locateSequence(
   model: SeqModel,
   svg: SVGSVGElement,
   container: Element
 ): SeqGeometry | null {
-  const byDb = new Map<number, number>()
-  for (const st of model.stmts) if (st.dbIndex >= 0) byDb.set(st.dbIndex, st.index)
-  const dbIndexOf = (el: Element): number | null => {
-    const id = el.getAttribute('data-id')
-    if (!id || id[0] !== 'i') return null
-    const n = Number(id.slice(1))
-    return Number.isInteger(n) ? n : null
-  }
+  const messageStmts = model.stmts.filter((st) => st.kind === 'message')
+  const noteStmts = model.stmts.filter((st) => st.kind === 'note')
+  const blocks = model.stmts.filter((st) => st.kind === 'block')
+  const blockStmts = blocks.filter((st) => st.block !== 'rect')
+  const rectStmts = blocks.filter((st) => st.block === 'rect')
 
   const participants = new Map<string, ParticipantGeo>()
   const geoFor = (id: string): ParticipantGeo => {
@@ -73,7 +69,7 @@ export function locateSequence(
     return g
   }
 
-  for (const el of queryAll<SVGElement>(svg, '[data-et="participant"][data-id]')) {
+  for (const el of queryAll<SVGElement>(svg, '.actor-top[data-id]')) {
     const id = el.getAttribute('data-id') as string
     const g = geoFor(id)
     if (!g.top) {
@@ -81,8 +77,8 @@ export function locateSequence(
       g.topText = (el.querySelector('text') as SVGElement | null) ?? undefined
     }
   }
-  for (const el of queryAll<SVGElement>(svg, '.actor-bottom[name]')) {
-    const g = geoFor(el.getAttribute('name') as string)
+  for (const el of queryAll<SVGElement>(svg, '.actor-bottom[data-id]')) {
+    const g = geoFor(el.getAttribute('data-id') as string)
     if (!g.bottom) g.bottom = bbox(el, container)
   }
   for (const el of queryAll<SVGElement>(svg, 'line.actor-line[data-id]')) {
@@ -98,26 +94,17 @@ export function locateSequence(
   }
 
   const rows = new Map<number, RowGeo>()
-  const lines = queryAll<SVGElement>(svg, '[data-et="message"][data-id]')
-  let expectedMessages = 0
-  for (const st of model.stmts) if (st.kind === 'message') expectedMessages++
-  if (lines.length !== expectedMessages) return null
-  for (const line of lines) {
-    const n = dbIndexOf(line)
-    const index = n === null ? undefined : byDb.get(n)
-    if (index === undefined) return null
+  const lines = queryAll<SVGElement>(svg, 'g.message[data-ast]')
+  if (lines.length !== messageStmts.length) return null
+  for (const [order, group] of lines.entries()) {
+    const st = messageStmts[order]
+    const line = group.querySelector<SVGElement>('.messageLine0, .messageLine1')
+    if (!line) return null
     const lineBox = bbox(line, container)
-    let textEl: SVGElement | undefined
-    let prev = line.previousElementSibling
-    while (prev && !prev.classList.contains('messageText')) {
-      // Text precedes its line directly; stop at another message line.
-      if (prev.hasAttribute('data-et')) break
-      prev = prev.previousElementSibling
-    }
-    if (prev?.classList.contains('messageText')) textEl = prev as SVGElement
+    const textEl = group.querySelector<SVGElement>('.messageText') ?? undefined
     const textBox = textEl ? bbox(textEl, container) : undefined
-    const self = line.tagName.toLowerCase() === 'path'
-    rows.set(index, {
+    const self = st.from_ === st.to_
+    rows.set(st.index, {
       box: unionBox(lineBox, textBox),
       y: self ? lineBox.y + lineBox.height / 2 : lineBox.cy,
       textEl,
@@ -126,14 +113,10 @@ export function locateSequence(
     })
   }
 
-  const notes = queryAll<SVGElement>(svg, '[data-et="note"][data-id]')
-  let expectedNotes = 0
-  for (const st of model.stmts) if (st.kind === 'note') expectedNotes++
-  if (notes.length !== expectedNotes) return null
-  for (const note of notes) {
-    const n = dbIndexOf(note)
-    const index = n === null ? undefined : byDb.get(n)
-    if (index === undefined) return null
+  const notes = queryAll<SVGElement>(svg, 'g[data-ast^="note:"]')
+  if (notes.length !== noteStmts.length) return null
+  for (const [order, note] of notes.entries()) {
+    const index = noteStmts[order].index
     const rect = (note.querySelector('rect.note') as SVGElement | null) ?? note
     const box = bbox(rect, container)
     rows.set(index, {
@@ -146,13 +129,18 @@ export function locateSequence(
 
   // Block frames: top / bottom edges and the dashed dividers of else/and/option sections.
   const tokenYs = new Map<number, number>()
-  for (const g of queryAll<SVGElement>(svg, '[data-et="control-structure"][data-id]')) {
-    const n = dbIndexOf(g)
-    const endIdx = n === null ? undefined : byDb.get(n)
-    const end = endIdx === undefined ? undefined : model.stmts[endIdx]
+  for (const [order, rect] of queryAll<SVGElement>(svg, 'rect.rect[data-ast]').entries()) {
+    const owner = rectStmts[order]
+    if (!owner) continue
+    const box = bbox(rect, container)
+    tokenYs.set(owner.index, box.y)
+    tokenYs.set(owner.endIndex, box.y + box.height)
+  }
+  for (const [order, g] of queryAll<SVGElement>(svg, 'g.fragment[data-ast]').entries()) {
+    const owner = blockStmts[order]
+    if (!owner) continue
+    const end = model.stmts[owner.endIndex]
     if (!end || end.kind !== 'end') continue
-    const owner = model.stmts[end.owner]
-    if (!owner || owner.kind !== 'block') continue
     const hs = queryAll<SVGElement>(g, 'line.loopLine')
       .map((l) => bbox(l, container))
       .filter((b) => b.width > b.height)

@@ -96,7 +96,8 @@ export function readDiagramStyle(rawText: string): DiagramStyle {
     return value === '' ? null : value
   }
   style.theme = scalar('theme')
-  style.look = scalar('look')
+  const handDrawn = scalar('handDrawn')
+  style.look = handDrawn === 'true' ? 'handDrawn' : handDrawn === 'false' ? null : scalar('look')
   const vars = findKey(block, 'themeVariables')
   if (vars) {
     for (let i = vars[0] + 1; i < vars[1]; i++) {
@@ -141,7 +142,10 @@ export function writeDiagramStyle(text: string, patch: DiagramStylePatch): strin
     value == null || value === '' ? null : [`${block.indent}${key}: ${value}`]
 
   if (patch.theme !== undefined) edit('theme', scalarLines('theme', patch.theme))
-  if (patch.look !== undefined) edit('look', scalarLines('look', patch.look))
+  if (patch.look !== undefined) {
+    edit('look', patch.look && patch.look !== 'handDrawn' ? scalarLines('look', patch.look) : null)
+    edit('handDrawn', patch.look === 'handDrawn' ? [`${block.indent}handDrawn: true`] : null)
+  }
   if (patch.themeVariables !== undefined) {
     const entries = Object.entries(patch.themeVariables ?? {}).filter(([, v]) => v !== '')
     edit(
@@ -164,17 +168,32 @@ export function writeDiagramStyle(text: string, patch: DiagramStylePatch): strin
   return `---${eol}${lines.join(eol)}${eol}---${trailingEol}${body}`
 }
 
-export function readConfigLayoutFrontmatter(rawText: string): 'dagre' | 'elk' | null {
-  const match = FRONTMATTER_RE.exec(rawText)
+function configLayout(text: string): { from: number; value: string } | null {
+  const match = FRONTMATTER_RE.exec(text)
   if (!match) return null
-  const lines = match[1].split(/\r?\n/)
-  const configIdx = lines.findIndex((l) => /^config:/.test(l))
-  if (configIdx === -1) return null
-  for (let i = configIdx + 1; i < lines.length; i++) {
-    const line = lines[i]
-    if (line.trim() !== '' && indentOf(line) === 0) break
-    const m = /^\s+layout:\s*['"]?(dagre|elk)['"]?\s*(?:#.*)?$/.exec(line)
-    if (m) return m[1] as 'dagre' | 'elk'
-  }
-  return null
+  // Retain any CR in the line lengths so the offset matches the original source.
+  const block = findConfigBlock(match[1].split('\n'))
+  if (block.start === -1 || block.inline) return null
+  const range = findKey(block, 'layout')
+  if (!range) return null
+  const line = range[0]
+  const scalar = /^(\s+layout:\s*(['"]?))(dagre|elk|layered|compass)\2\s*(?:#.*)?$/.exec(
+    block.lines[line].trimEnd()
+  )
+  if (!scalar) return null
+  let from = text.indexOf('\n') + 1 + scalar[1].length
+  for (let i = 0; i < line; i++) from += block.lines[i].length + 1
+  return { from, value: scalar[3] }
+}
+
+export function readConfigLayoutFrontmatter(rawText: string): 'dagre' | 'elk' | null {
+  const layout = configLayout(rawText)
+  return layout ? (layout.value === 'elk' ? 'elk' : 'dagre') : null
+}
+
+/** Only replace an existing config.layout scalar, preserving quotes, comments and line endings. */
+export function withFrontmatterLayout(text: string, engine: 'dagre' | 'elk' | 'compass'): string {
+  const layout = configLayout(text)
+  if (!layout || layout.value === engine) return text
+  return text.slice(0, layout.from) + engine + text.slice(layout.from + layout.value.length)
 }

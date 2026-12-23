@@ -1,0 +1,8 @@
+.preview-viewport .json-row.data-overlay-selected {
+  filter: drop-shadow(0 0 3px var(--accent, #6c8eff));
+}
+
+.preview-viewport .json-box.data-overlay-selected > .json-box-outline {
+  stroke: var(--accent, #6c8eff);
+  stroke-width: 3px;
+}

@@ -30,7 +30,7 @@ async function open(browser, scheme, text) {
 const bbox = (page, id) =>
   page.evaluate((id) => {
     const el = [...document.querySelectorAll('svg g.node, svg g.rough-node')].find((n) =>
-      n.id.includes('-flowchart-' + id + '-')
+      n.dataset.id === id
     )
     const r = el.querySelector('rect, polygon, path, circle, ellipse').getBoundingClientRect()
     return { w: r.width, h: r.height, x: r.x, y: r.y }
@@ -64,8 +64,8 @@ const corner = async (page, h) => {
 const edge = async (page, h) => {
   const r = await page.locator(`.canvas-resize-edge[data-resize-handle="${h}"]`).boundingBox()
   return {
-    x: r.x + r.width / 2 + (h === 't' || h === 'b' ? 20 : 0),
-    y: r.y + r.height / 2 + (h === 'l' || h === 'r' ? 20 : 0)
+    x: r.x + r.width * (h === 't' || h === 'b' ? 0.75 : 0.5),
+    y: r.y + r.height * (h === 'l' || h === 'r' ? 0.75 : 0.5)
   }
 }
 async function selectNode(page, label) {
@@ -85,7 +85,7 @@ try {
   const nodeBox = (page, id) =>
     page.evaluate((id) => {
       const el = [...document.querySelectorAll('svg g.node, svg g.rough-node')].find((n) =>
-        n.id.includes('-flowchart-' + id + '-')
+        n.dataset.id === id
       )
       const r = el.getBoundingClientRect()
       return { x: r.x, y: r.y, w: r.width, h: r.height }
@@ -234,7 +234,7 @@ try {
     await selectNode(nested, 'Deep two')
     const ids = ['X', 'A', 'B', 'C', 'D']
     const pre = Object.fromEntries(await Promise.all(ids.map(async (i) => [i, await nodeBox(nested, i)])))
-    const zz = pre.D.w / (await nested.evaluate(() => [...document.querySelectorAll('svg g.node')].find((n) => n.id.includes('-flowchart-D-')).getBBox().width))
+    const zz = pre.D.w / (await nested.evaluate(() => document.querySelector('svg g.node[data-id="D"]').getBBox().width))
     const nbr = await corner(nested, 'br')
     await drag(nested, nbr, { x: nbr.x + 64 * zz, y: nbr.y + 32 * zz })
     const post = Object.fromEntries(await Promise.all(ids.map(async (i) => [i, await nodeBox(nested, i)])))
@@ -259,8 +259,8 @@ try {
   const lines0 = await wrap.evaluate(
     () =>
       [...document.querySelectorAll('svg g.node, svg g.rough-node')]
-        .find((n) => n.id.includes('-flowchart-A-'))
-        .querySelector('.label')
+        .find((n) => n.dataset.id === 'A')
+        .querySelector('text')
         .getBoundingClientRect().height
   )
   const re2 = await edge(wrap, 'r')
@@ -269,8 +269,8 @@ try {
   const lines1 = await wrap.evaluate(
     () =>
       [...document.querySelectorAll('svg g.node, svg g.rough-node')]
-        .find((n) => n.id.includes('-flowchart-A-'))
-        .querySelector('.label')
+        .find((n) => n.dataset.id === 'A')
+        .querySelector('text')
         .getBoundingClientRect().height
   )
   check(

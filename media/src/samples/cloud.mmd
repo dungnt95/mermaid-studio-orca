@@ -1,0 +1,16 @@
+architecture-beta
+  group platform(cloud)[Production Cloud]
+  service edge(studio:aws-cloudfront)[CloudFront]
+  service gateway(studio:aws-api-gateway)[API Gateway] in platform
+  service compute(studio:aws-lambda)[Order Service] in platform
+  service database(studio:aws-dynamodb)[Orders] in platform
+  service queue(studio:aws-sqs)[Event Queue] in platform
+  service worker(studio:aws-fargate)[Fulfillment] in platform
+  service storage(studio:aws-s3)[Assets] in platform
+
+  edge:R --> L:gateway
+  gateway:R --> L:compute
+  compute:R --> L:database
+  compute:B --> T:queue
+  queue:R --> L:worker
+  worker:R --> L:storage

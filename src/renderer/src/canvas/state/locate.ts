@@ -30,8 +30,8 @@ const NOTE_NODE = /^(.+)----note-\d+$/
 
 /**
  * Finds the rendered SVG elements of every state, marker, transition and note. Mermaid renders state
- * diagrams through the unified renderer: nodes are `g#<svgId>-<domId>`, edges `path#<svgId>-edgeN`,
- * edge labels `.edgeLabel .label[data-id=edgeN]`. `data` must come from the same text as `svgRoot`.
+ * diagrams with `data-ast` on state and transition groups and `data-id` on edge labels.
+ * `data` must come from the same text as `svgRoot`.
  */
 export function locateState(
   svgRoot: SVGSVGElement,
@@ -41,8 +41,17 @@ export function locateState(
   const svgId = svgRoot.getAttribute('id') ?? ''
   const byId = new Map<string, Element>()
   svgRoot.querySelectorAll('[id]').forEach((el) => byId.set(el.id, el))
-  const elFor = (domId: string | undefined, fallbackId: string): Element | null =>
-    byId.get(`${svgId}-${domId ?? fallbackId}`) ?? null
+  const byAst = new Map<string, Element>()
+  svgRoot.querySelectorAll('[data-ast]').forEach((el) => {
+    const ast = el.getAttribute('data-ast')
+    if (ast) byAst.set(ast, el)
+  })
+  const elFor = (
+    ast: string | undefined,
+    domId: string | undefined,
+    fallbackId: string
+  ): Element | null =>
+    (ast ? byAst.get(ast) : undefined) ?? byId.get(`${svgId}-${domId ?? fallbackId}`) ?? null
 
   const states = new Map<string, LocatedState>()
   const markers = new Map<string, LocatedMarker>()
@@ -54,7 +63,7 @@ export function locateState(
     const shape = n.shape ?? ''
     shapeOf.set(n.id, shape)
     if (shape === 'divider' || shape === 'noteGroup') continue
-    const el = elFor(n.domId, n.id)
+    const el = elFor(n.ast, n.domId, n.id)
     if (!el) continue
     if (shape === 'stateStart' || shape === 'stateEnd') {
       markers.set(n.id, { el, role: shape === 'stateStart' ? 'start' : 'end', transitions: [] })
@@ -79,9 +88,10 @@ export function locateState(
   let index = 0
   for (const e of data.edges) {
     if (isNoteEdge(e)) continue
-    const path = byId.get(`${svgId}-${e.id}`) ?? null
+    const edge = (e.ast ? byAst.get(e.ast) : undefined) ?? byId.get(`${svgId}-${e.id}`) ?? null
+    const path = edge?.matches('path') ? edge : (edge?.querySelector('path:not(.marker)') ?? null)
     let label: Element | null = null
-    svgRoot.querySelectorAll('.edgeLabel .label').forEach((l) => {
+    svgRoot.querySelectorAll('.edgeLabel').forEach((l) => {
       if (l.getAttribute('data-id') === e.id) label = l
     })
     transitions.set(index, { path, label })

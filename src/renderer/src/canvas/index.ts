@@ -7,12 +7,6 @@ export {
   sampleEdgePathPoints,
   unprojectBoxFromPanzoom,
   type Box,
-  type FlowDbLike,
-  type FlowEdgeLike,
-  type FlowSubGraphLike,
-  type FlowVertexLike,
-  type LayoutEdgeLike,
-  type LayoutNodeLike,
   type LocateResult,
   type PanzoomTransform,
   type UnlocatedItem

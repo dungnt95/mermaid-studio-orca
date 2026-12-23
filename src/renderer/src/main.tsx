@@ -3,10 +3,15 @@ import './assets/main.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHost } from '../../host/createHost'
+import type { FileKind } from '../../host/types'
 import PluginApp from './PluginApp'
 
 const root = createRoot(document.getElementById('root')!)
-const fileKind = document.documentElement.dataset.fileKind === 'markdown' ? 'markdown' : 'mermaid'
+const declaredKind = document.documentElement.dataset.fileKind
+const fileKind: FileKind =
+  declaredKind === 'markdown' || declaredKind === 'json' || declaredKind === 'yaml'
+    ? declaredKind
+    : 'mermaid'
 
 createHost(fileKind)
   .then((host) => {

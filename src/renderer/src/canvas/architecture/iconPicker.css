@@ -1,0 +1,72 @@
+.arch-icon-picker.tbm-popover {
+  width: min(360px, calc(100vw - 24px));
+  max-height: min(440px, calc(100vh - 24px));
+  padding: 12px;
+}
+
+.arch-icon-picker-content {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.arch-icon-picker input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--orca-border, var(--border-subtle));
+  border-radius: 6px;
+  background: var(--orca-background, var(--app-bg));
+  color: inherit;
+  font: inherit;
+}
+
+.arch-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.arch-icon-grid button {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 3px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.arch-icon-grid button:hover {
+  background: var(--tbm-hover);
+}
+.arch-icon-grid button[aria-pressed='true'] {
+  background: var(--tbm-selected);
+}
+.arch-icon-grid button:focus-visible {
+  outline: 2px solid var(--orca-ring, var(--accent));
+}
+.arch-icon-grid svg {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.arch-icon-grid span {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+}
+.arch-icon-empty {
+  padding: 12px;
+  color: var(--tbm-muted);
+  text-align: center;
+}

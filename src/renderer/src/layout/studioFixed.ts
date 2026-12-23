@@ -1,1037 +1,369 @@
 import type {
-  InternalHelpers,
-  LayoutData,
-  LayoutLoaderDefinition,
-  Mermaid,
-  SVG,
-  SVGGroup
-} from 'mermaid'
+  LayoutContext,
+  LayoutGraph,
+  LayoutModel,
+  LayoutModelEdge,
+  LayoutModelGroup,
+  LayoutModelNode,
+  Point,
+  Side
+} from '@mermaid-js/core/layout'
+import type { LayoutLoader, RenderResult } from 'mermaid'
 
 export const STUDIO_FIXED_LAYOUT = 'studio-fixed' as const
-export const DEFAULT_DIAGRAM_KEY = '__default__' as const
 
 export interface NodePosition {
   x: number
   y: number
-  /** Custom size from the resize handles (both set together; absent = natural size). */
   w?: number
   h?: number
 }
-
 export type PositionMap = Record<string, NodePosition>
-
 export interface LayoutPositionsInput {
-  /** Explicit node positions (e.g. from sidecar or drag state) keyed by Mermaid source node id. */
   positions: PositionMap
-  /** Optional dagre-seeded positions used to place unpositioned nodes relative to dagre layout. */
   seedPositions?: PositionMap
-  /** Curve style for single (non-parallel) edges. Defaults to `'linear'` (straight clipped lines). */
   edgeCurve?: 'linear' | 'basis'
 }
 
-export interface RenderTelemetry {
-  layoutName: 'studio-fixed'
-  diagramId?: string
-  diagramType?: string
-  nodeCount: number
-  clusterCount: number
-  edgeCount: number
-  usedOverrideIds: string[]
-  usedSeedIds: string[]
-  usedFallbackIds: string[]
-  helpersUsed: string[]
-  warnings: string[]
-  durationMs: number
+type Box = LayoutModelNode
+interface Computed {
+  model: LayoutModel
+  offset: Point
 }
-
-export interface DiagramDbLike {
-  getVertices?: () =>
-    Map<string, { domId?: string }> | Record<string, { domId?: string }> | undefined
-  lookUpDomId?: (id: string) => string
+interface LayoutScope {
+  input: LayoutPositionsInput
+  offset?: Point
 }
+let active: LayoutScope | undefined
 
-type LayoutNode = LayoutData['nodes'][number]
-type LayoutEdge = LayoutData['edges'][number] & {
-  startLabelLeft?: string
-  endLabelRight?: string
-  toCluster?: string
-  fromCluster?: string
-}
-type NonClusterLayoutNode = Extract<LayoutNode, { isGroup: false }>
-type ClusterLayoutNode = Extract<LayoutNode, { isGroup: true }>
-type NodeElement = SVGGroup
-
-interface StoredRenderConfig {
-  positions: PositionMap
-  seedPositions: PositionMap
-  edgeCurve: 'linear' | 'basis'
-}
-
-const registeredMermaids = new WeakSet<object>()
-/**
- * Module-level per-render position store keyed by `diagramKey` (which MUST match the
- * `id` argument passed to `mermaid.render(diagramKey, text)`, surfaced as `data4Layout.diagramId`).
- */
-const layoutConfigByDiagramKey = new Map<string, StoredRenderConfig>()
-let lastTelemetry: RenderTelemetry | null = null
-
-function clonePositionMap(positions: PositionMap | undefined): PositionMap {
-  const out: PositionMap = {}
-  if (!positions) return out
-  for (const [id, pos] of Object.entries(positions)) {
-    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-      out[id] =
-        pos.w && pos.h && pos.w > 0 && pos.h > 0
-          ? { x: pos.x, y: pos.y, w: pos.w, h: pos.h }
-          : { x: pos.x, y: pos.y }
+/** The caller serializes Mermaid renders; the context is cleared even when rendering fails. */
+export async function withLayoutPositions(
+  input: LayoutPositionsInput,
+  render: () => Promise<RenderResult>
+): Promise<RenderResult> {
+  if (active) throw new Error('Manual layout renders must be serialized')
+  const scope: LayoutScope = { input }
+  active = scope
+  try {
+    const result = await render()
+    if (!scope.offset) return result
+    const { x, y } = scope.offset
+    return {
+      ...result,
+      svg: result.svg.replace(
+        '<svg ',
+        `<svg data-studio-offset-x="${x}" data-studio-offset-y="${y}" `
+      )
     }
+  } finally {
+    active = undefined
   }
-  return out
 }
 
-function isLayoutPositionsInput(
-  value: PositionMap | LayoutPositionsInput
-): value is LayoutPositionsInput {
-  if (typeof value !== 'object' || value === null || !('positions' in value)) {
-    return false
-  }
-  const pos = value.positions
-  return typeof pos === 'object' && pos !== null && !('x' in pos)
+function valid(p: NodePosition | undefined): p is NodePosition {
+  return !!p && Number.isFinite(p.x) && Number.isFinite(p.y)
 }
-
-/**
- * Stores node positions (and optional dagre seed positions) for a specific render key.
- * Pass the same `diagramKey` as the `id` argument to `mermaid.render(diagramKey, code)`.
- */
-export function setLayoutPositions(
-  diagramKey: string,
-  positions: PositionMap | LayoutPositionsInput
-): void {
-  const existing = layoutConfigByDiagramKey.get(diagramKey)
-  if (isLayoutPositionsInput(positions)) {
-    layoutConfigByDiagramKey.set(diagramKey, {
-      positions: clonePositionMap(positions.positions),
-      seedPositions:
-        positions.seedPositions !== undefined
-          ? clonePositionMap(positions.seedPositions)
-          : (existing?.seedPositions ?? {}),
-      edgeCurve: positions.edgeCurve ?? existing?.edgeCurve ?? 'linear'
-    })
-    return
-  }
-
-  layoutConfigByDiagramKey.set(diagramKey, {
-    positions: clonePositionMap(positions),
-    seedPositions: existing?.seedPositions ?? {},
-    edgeCurve: existing?.edgeCurve ?? 'linear'
-  })
+function intersects(a: Box, b: Box, gap = 0): boolean {
+  return (
+    Math.abs(a.x - b.x) < (a.width + b.width) / 2 + gap &&
+    Math.abs(a.y - b.y) < (a.height + b.height) / 2 + gap
+  )
 }
-
-export function setSeedPositions(diagramKey: string, seedPositions: PositionMap): void {
-  const existing = layoutConfigByDiagramKey.get(diagramKey)
-  layoutConfigByDiagramKey.set(diagramKey, {
-    positions: existing?.positions ?? {},
-    seedPositions: clonePositionMap(seedPositions),
-    edgeCurve: existing?.edgeCurve ?? 'linear'
-  })
+function sideFor(dx: number, dy: number): Side {
+  return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'right' : 'left') : dy >= 0 ? 'bottom' : 'top'
 }
-
-export function getLayoutPositions(diagramKey: string): LayoutPositionsInput | undefined {
-  const entry = layoutConfigByDiagramKey.get(diagramKey)
-  if (!entry) return undefined
+function clip(box: Box, toward: Point): Point {
+  const dx = toward.x - box.x
+  const dy = toward.y - box.y
+  if (!dx && !dy) return { x: box.x + box.width / 2, y: box.y }
+  const scale =
+    1 / Math.max(Math.abs(dx) / (box.width / 2 || 1), Math.abs(dy) / (box.height / 2 || 1))
+  return { x: box.x + dx * scale, y: box.y + dy * scale }
+}
+function titleFor(group: LayoutGraph['groups'][number], box: Box): Point {
+  const at = group.titlePosition ?? 'top-center'
+  const width = group.title?.width ?? 0
   return {
-    positions: clonePositionMap(entry.positions),
-    seedPositions: clonePositionMap(entry.seedPositions),
-    edgeCurve: entry.edgeCurve
+    x: at.endsWith('left')
+      ? box.x - box.width / 2 + group.padding.left + width / 2
+      : at.endsWith('right')
+        ? box.x + box.width / 2 - group.padding.right - width / 2
+        : box.x,
+    y: at.startsWith('bottom')
+      ? box.y + box.height / 2 - group.padding.bottom / 2
+      : box.y - box.height / 2 + group.padding.top / 2
   }
 }
-
-export function clearLayoutPositions(diagramKey?: string): void {
-  if (diagramKey !== undefined) {
-    layoutConfigByDiagramKey.delete(diagramKey)
-    return
+function compute(graph: LayoutGraph, input: LayoutPositionsInput): Computed {
+  const nodes = new Map<string, LayoutModelNode>()
+  const groups = new Map<string, LayoutModelGroup>()
+  const edges = new Map<string, LayoutModelEdge>()
+  const seed = input.seedPositions ?? {}
+  const anchors = graph.nodes.filter((n) => valid(input.positions[n.id]) && valid(seed[n.id]))
+  const delta = anchors.length
+    ? anchors.reduce(
+        (p, n) => ({
+          x: p.x + input.positions[n.id].x - seed[n.id].x,
+          y: p.y + input.positions[n.id].y - seed[n.id].y
+        }),
+        { x: 0, y: 0 }
+      )
+    : { x: 0, y: 0 }
+  delta.x /= anchors.length || 1
+  delta.y /= anchors.length || 1
+  const adjacent = new Map(graph.nodes.map((node) => [node.id, [] as string[]]))
+  for (const edge of graph.edges) {
+    adjacent.get(edge.source)?.push(edge.target)
+    adjacent.get(edge.target)?.push(edge.source)
   }
-  layoutConfigByDiagramKey.clear()
-}
-
-export function getLastRenderTelemetry(): RenderTelemetry | null {
-  return lastTelemetry
-}
-
-function resolveNodeDir(
-  node: LayoutNode,
-  nodeById: Map<string, LayoutNode>,
-  diagramDir?: string
-): string | undefined {
-  let current: LayoutNode | undefined = node
-  const seen = new Set<string>()
-  while (current) {
-    if (current.dir) return current.dir
-    if (!current.parentId || seen.has(current.parentId)) break
-    seen.add(current.parentId)
-    current = nodeById.get(current.parentId)
-  }
-  return diagramDir
-}
-
-function hasAnyEdgeLabel(edge: LayoutEdge): boolean {
-  return Boolean(
-    edge.label ||
-    edge.startLabelLeft ||
-    edge.startLabelRight ||
-    edge.endLabelLeft ||
-    edge.endLabelRight
+  const deltas = new Map(
+    anchors.map((node) => [
+      node.id,
+      {
+        x: input.positions[node.id].x - seed[node.id].x,
+        y: input.positions[node.id].y - seed[node.id].y
+      }
+    ])
   )
-}
-
-function getSubGraphTitleTotalMargin(helpers: InternalHelpers): number {
-  const cfg = helpers.getConfig()
-  const top = cfg?.flowchart?.subGraphTitleMargin?.top ?? 0
-  const bottom = cfg?.flowchart?.subGraphTitleMargin?.bottom ?? 0
-  return top + bottom
-}
-
-function finitePoint(pt: unknown, fallback: NodePosition): NodePosition {
-  if (pt && typeof pt === 'object' && 'x' in pt && 'y' in pt) {
-    const x = pt.x
-    const y = pt.y
-    if (
-      typeof x === 'number' &&
-      Number.isFinite(x) &&
-      typeof y === 'number' &&
-      Number.isFinite(y)
-    ) {
-      return { x, y }
-    }
-  }
-  return fallback
-}
-
-function overlapsExisting(
-  candidate: NodePosition,
-  width: number,
-  height: number,
-  placed: Array<{ x: number; y: number; width: number; height: number }>,
-  gap = 12
-): boolean {
-  for (const box of placed) {
-    const overlapX = Math.abs(candidate.x - box.x) < (width + box.width) / 2 + gap
-    const overlapY = Math.abs(candidate.y - box.y) < (height + box.height) / 2 + gap
-    if (overlapX && overlapY) return true
-  }
-  return false
-}
-
-function nudgeOutOfOverlap(
-  candidate: NodePosition,
-  width: number,
-  height: number,
-  placed: Array<{ x: number; y: number; width: number; height: number }>
-): NodePosition {
-  if (!overlapsExisting(candidate, width, height, placed)) return candidate
-  const stepY = Math.max(height + 36, 90)
-  const stepX = Math.max(width + 48, 140)
-  for (let ring = 1; ring <= 12; ring++) {
-    const trials: NodePosition[] = [
-      { x: candidate.x, y: candidate.y + ring * stepY },
-      { x: candidate.x + ring * stepX, y: candidate.y },
-      { x: candidate.x, y: candidate.y - ring * stepY },
-      { x: candidate.x - ring * stepX, y: candidate.y }
-    ]
-    for (const pt of trials) {
-      if (!overlapsExisting(pt, width, height, placed)) return pt
-    }
-  }
-  return candidate
-}
-
-export interface NodeResolutionInput {
-  id: string
-  width?: number
-  height?: number
-}
-
-export interface EdgeResolutionInput {
-  start?: string
-  end?: string
-  source?: string
-  target?: string
-  isLayoutOnly?: boolean
-}
-
-export interface ResolvedNodePositions {
-  positions: PositionMap
-  usedOverrideIds: string[]
-  usedSeedIds: string[]
-  usedFallbackIds: string[]
-}
-
-/**
- * Resolves final coordinates for all regular nodes:
- * 1. Explicit `overridePositions` are kept verbatim.
- * 2. Unpositioned nodes with a dagre seed are placed **relative to seeded dagre positions**:
- *    via BFS delta propagation (`placed[neighbor] - seed[neighbor]`) from connected anchored
- *    neighbors, or global centroid delta for disconnected nodes (preserving relative dagre geometry).
- * 3. Unpositioned nodes without a dagre seed are placed near an already-placed neighbor or on a
- *    deterministic non-overlapping grid.
- */
-export function resolveNodePositions(
-  nodes: readonly NodeResolutionInput[],
-  edges: readonly EdgeResolutionInput[],
-  overridePositions: PositionMap,
-  seedPositions: PositionMap
-): ResolvedNodePositions {
-  const result: PositionMap = {}
-  const usedOverrideIds: string[] = []
-  const usedSeedIds: string[] = []
-  const usedFallbackIds: string[] = []
-
-  const nodeSizeById = new Map<string, { width: number; height: number }>()
-  const adj = new Map<string, Set<string>>()
-  for (const n of nodes) {
-    nodeSizeById.set(n.id, { width: n.width ?? 100, height: n.height ?? 44 })
-    adj.set(n.id, new Set())
-  }
-  for (const e of edges) {
-    if (e.isLayoutOnly) continue
-    const a = e.start ?? e.source
-    const b = e.end ?? e.target
-    if (a && b && a !== b && adj.has(a) && adj.has(b)) {
-      adj.get(a)!.add(b)
-      adj.get(b)!.add(a)
-    }
-  }
-
-  const placedBoxes: Array<{ x: number; y: number; width: number; height: number }> = []
-  // Track effective delta (placed - seed) per node that has a known seed coordinate
-  const deltaById = new Map<string, NodePosition>()
-  const queue: string[] = []
-
-  for (const n of nodes) {
-    const ov = overridePositions[n.id]
-    if (ov && Number.isFinite(ov.x) && Number.isFinite(ov.y)) {
-      result[n.id] = { x: ov.x, y: ov.y }
-      usedOverrideIds.push(n.id)
-      const size = nodeSizeById.get(n.id)!
-      placedBoxes.push({ x: ov.x, y: ov.y, width: size.width, height: size.height })
-      const seed = seedPositions[n.id]
-      if (seed && Number.isFinite(seed.x) && Number.isFinite(seed.y)) {
-        deltaById.set(n.id, { x: ov.x - seed.x, y: ov.y - seed.y })
-        queue.push(n.id)
-      }
-    }
-  }
-
-  // Compute global centroid delta across anchored nodes for disconnected new nodes
-  let globalDx = 0
-  let globalDy = 0
-  if (deltaById.size > 0) {
-    for (const d of deltaById.values()) {
-      globalDx += d.x
-      globalDy += d.y
-    }
-    globalDx /= deltaById.size
-    globalDy /= deltaById.size
-  }
-
-  // BFS from anchored nodes so connected subgraphs shift coherently with their anchors
-  let head = 0
-  while (head < queue.length) {
-    const cur = queue[head++]
-    const neighbors = adj.get(cur)
-    if (!neighbors) continue
-    for (const nb of neighbors) {
-      if (result[nb]) continue
-      const nbSeed = seedPositions[nb]
-      if (!nbSeed || !Number.isFinite(nbSeed.x) || !Number.isFinite(nbSeed.y)) continue
-
-      // Average delta of all already-resolved neighbors that have a delta
-      let sumDx = 0
-      let sumDy = 0
-      let count = 0
-      for (const peer of adj.get(nb) ?? []) {
-        const pd = deltaById.get(peer)
-        if (pd) {
-          sumDx += pd.x
-          sumDy += pd.y
-          count++
-        }
-      }
-      const dx = count > 0 ? sumDx / count : 0
-      const dy = count > 0 ? sumDy / count : 0
-      const size = nodeSizeById.get(nb)!
-      const rawCandidate = { x: nbSeed.x + dx, y: nbSeed.y + dy }
-      const placed = nudgeOutOfOverlap(rawCandidate, size.width, size.height, placedBoxes)
-      result[nb] = placed
-      usedSeedIds.push(nb)
-      placedBoxes.push({ x: placed.x, y: placed.y, width: size.width, height: size.height })
-      deltaById.set(nb, { x: placed.x - nbSeed.x, y: placed.y - nbSeed.y })
-      queue.push(nb)
-    }
-  }
-
-  // Remaining seeded nodes not connected to any anchored node
-  for (const n of nodes) {
-    if (result[n.id]) continue
-    const seed = seedPositions[n.id]
-    if (seed && Number.isFinite(seed.x) && Number.isFinite(seed.y)) {
-      const size = nodeSizeById.get(n.id)!
-      const rawCandidate = { x: seed.x + globalDx, y: seed.y + globalDy }
-      const placed = nudgeOutOfOverlap(rawCandidate, size.width, size.height, placedBoxes)
-      result[n.id] = placed
-      usedSeedIds.push(n.id)
-      placedBoxes.push({ x: placed.x, y: placed.y, width: size.width, height: size.height })
-    }
-  }
-
-  // Deterministic fallback for nodes with neither override nor dagre seed
-  let maxKnownX = 0
-  for (const box of placedBoxes) {
-    if (box.x > maxKnownX) maxKnownX = box.x
-  }
-  let fallbackIndex = 0
-  for (const n of nodes) {
-    if (result[n.id]) continue
-    const size = nodeSizeById.get(n.id)!
-    // Try placing adjacent to an already-placed connected neighbor first
-    let neighborAnchor: NodePosition | null = null
-    for (const nb of adj.get(n.id) ?? []) {
-      if (result[nb]) {
-        neighborAnchor = result[nb]
-        break
-      }
-    }
-    let candidate: NodePosition
-    if (neighborAnchor) {
-      candidate = nudgeOutOfOverlap(
-        { x: neighborAnchor.x + size.width + 80, y: neighborAnchor.y },
-        size.width,
-        size.height,
-        placedBoxes
-      )
-    } else {
-      const col = fallbackIndex % 4
-      const row = Math.floor(fallbackIndex / 4)
-      candidate = nudgeOutOfOverlap(
-        {
-          x: (maxKnownX > 0 ? maxKnownX + 180 : 120) + col * 180,
-          y: 80 + row * 120
-        },
-        size.width,
-        size.height,
-        placedBoxes
-      )
-      fallbackIndex++
-    }
-    result[n.id] = candidate
-    usedFallbackIds.push(n.id)
-    placedBoxes.push({ x: candidate.x, y: candidate.y, width: size.width, height: size.height })
-  }
-
-  return { positions: result, usedOverrideIds, usedSeedIds, usedFallbackIds }
-}
-
-function getTranslateAccumulated(el: Element, stopAt: Element): NodePosition {
-  let x = 0
-  let y = 0
-  let cur: Element | null = el
-  while (cur && cur !== stopAt) {
-    const tr = cur.getAttribute('transform') ?? ''
-    const m = tr.match(/translate\(\s*([-\d.eE]+)\s*[,\s]\s*([-\d.eE]+)\s*\)/)
-    if (m) {
-      const tx = parseFloat(m[1])
-      const ty = parseFloat(m[2])
-      if (Number.isFinite(tx) && Number.isFinite(ty)) {
-        x += tx
-        y += ty
-      }
-    }
-    cur = cur.parentElement
-  }
-  return { x, y }
-}
-
-/**
- * Extracts root-SVG-space node center positions `{ [nodeId]: { x, y } }` from a rendered dagre SVG.
- * Guards Pitfall 4: uses `rootCTM.inverse().multiply(nodeCTM)` via `getCTM()` so nodes inside
- * nested `clusterNode` `<g transform="...">` elements resolve accurately to root SVG space.
- */
-export function seedPositionsFromSvg(svg: SVGSVGElement | Element, db: DiagramDbLike): PositionMap {
-  const svgEl =
-    svg.tagName.toLowerCase() === 'svg'
-      ? (svg as SVGSVGElement)
-      : (svg.querySelector('svg') as SVGSVGElement | null)
-  if (!svgEl) return {}
-
-  const rawVertices = db.getVertices?.()
-  if (!rawVertices) return {}
-
-  const entries: Array<[string, { domId?: string }]> =
-    rawVertices instanceof Map ? Array.from(rawVertices.entries()) : Object.entries(rawVertices)
-
-  const rootG = (svgEl.querySelector('g') ?? svgEl) as SVGGraphicsElement
-  const rootCTM = typeof rootG.getCTM === 'function' ? rootG.getCTM() : null
-  const svgId = svgEl.getAttribute('id') ?? ''
-
-  const nodeByDomId = new Map<string, SVGGraphicsElement>()
-  const nodeByDataId = new Map<string, SVGGraphicsElement>()
-  svgEl.querySelectorAll('g.node, g.rough-node').forEach((el) => {
-    const g = el as SVGGraphicsElement
-    const domIdAttr = g.getAttribute('id')
-    if (domIdAttr) nodeByDomId.set(domIdAttr, g)
-    const dataIdAttr = g.getAttribute('data-id')
-    if (dataIdAttr) nodeByDataId.set(dataIdAttr, g)
-  })
-
-  const positions: PositionMap = {}
-  for (const [id, vertex] of entries) {
-    const baseDomId = vertex?.domId ?? id
-    const lookedUp = typeof db.lookUpDomId === 'function' ? db.lookUpDomId(id) : undefined
-    const nodeEl =
-      (svgId ? nodeByDomId.get(`${svgId}-${baseDomId}`) : undefined) ??
-      (lookedUp ? nodeByDomId.get(lookedUp) : undefined) ??
-      nodeByDomId.get(baseDomId) ??
-      nodeByDataId.get(id)
-
-    if (!nodeEl) continue
-
-    const nodeCTM = typeof nodeEl.getCTM === 'function' ? nodeEl.getCTM() : null
-    if (rootCTM && nodeCTM) {
-      const rel = rootCTM.inverse().multiply(nodeCTM)
-      if (Number.isFinite(rel.e) && Number.isFinite(rel.f)) {
-        positions[id] = { x: rel.e, y: rel.f }
+  const queue = anchors.map((node) => node.id)
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i]
+    for (const neighbor of adjacent.get(id) ?? []) {
+      if (deltas.has(neighbor) || valid(input.positions[neighbor]) || !valid(seed[neighbor]))
         continue
-      }
-    }
-
-    positions[id] = getTranslateAccumulated(nodeEl, rootG)
-  }
-
-  return positions
-}
-
-/**
- * Brings a shape up to a requested size. Shapes that honour `node.width/height` already match;
- * for the rest (diamond, circle, ...) everything except the label is scaled about the centre and
- * edge clipping maps through the same scale. A request below the label-fit size is clamped up.
- */
-function applyCustomSize(
-  node: NonClusterLayoutNode,
-  nodeEl: NodeElement,
-  wantW: number,
-  wantH: number
-): void {
-  const el = nodeEl.node() as unknown as SVGGraphicsElement | null
-  if (!el) return
-  let actualW = node.width ?? wantW
-  let actualH = node.height ?? wantH
-  if (typeof el.getBBox === 'function') {
-    try {
-      const bb = el.getBBox()
-      if (bb.width > 0 && bb.height > 0) {
-        actualW = bb.width
-        actualH = bb.height
-      }
-    } catch {
-      // keep the shape-reported size
+      deltas.set(neighbor, deltas.get(id)!)
+      queue.push(neighbor)
     }
   }
-  const sx = wantW > actualW + 0.5 ? wantW / actualW : 1
-  const sy = wantH > actualH + 0.5 ? wantH / actualH : 1
-  if (sx === 1 && sy === 1) {
-    node.width = Math.max(actualW, wantW)
-    node.height = Math.max(actualH, wantH)
-    return
-  }
-  const shape = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-  shape.setAttribute('class', 'studio-resized-shape')
-  shape.setAttribute('transform', `scale(${sx} ${sy})`)
-  for (const child of Array.from(el.children)) {
-    if (child.classList.contains('label')) continue
-    shape.appendChild(child)
-  }
-  shape
-    .querySelectorAll('path,rect,polygon,ellipse,circle,line,polyline')
-    .forEach((n) => n.setAttribute('vector-effect', 'non-scaling-stroke'))
-  el.insertBefore(shape, el.firstChild)
-  const naturalW = actualW
-  const naturalH = actualH
-  const baseIntersect = node.intersect
-  if (typeof baseIntersect === 'function') {
-    node.intersect = function (point: { x: number; y: number }) {
-      const cx = node.x ?? 0
-      const cy = node.y ?? 0
-      const w = node.width
-      const h = node.height
-      node.width = naturalW
-      node.height = naturalH
-      try {
-        const r = baseIntersect.call(node, {
-          x: cx + (point.x - cx) / sx,
-          y: cy + (point.y - cy) / sy
-        })
-        return { x: cx + (r.x - cx) * sx, y: cy + (r.y - cy) * sy }
-      } finally {
-        node.width = w
-        node.height = h
-      }
-    }
-  }
-  node.width = naturalW * sx
-  node.height = naturalH * sy
-}
-
-export async function renderStudioFixed(
-  data4Layout: LayoutData,
-  svg: SVG,
-  helpers: InternalHelpers
-): Promise<void> {
-  const t0 = performance.now()
-  const helpersUsed = new Set<string>()
-  const warnings: string[] = []
-
-  const diagramId = data4Layout.diagramId || DEFAULT_DIAGRAM_KEY
-  const renderConfig =
-    layoutConfigByDiagramKey.get(diagramId) ?? layoutConfigByDiagramKey.get(DEFAULT_DIAGRAM_KEY)
-  const overridePositions = renderConfig?.positions ?? {}
-  const seedPositions = renderConfig?.seedPositions ?? {}
-  const singleEdgeCurve = renderConfig?.edgeCurve ?? 'linear'
-
-  const element = svg.select('g') as unknown as Parameters<InternalHelpers['insertMarkers']>[0]
-  const diagramDir = typeof data4Layout.direction === 'string' ? data4Layout.direction : undefined
-  const diagramType = typeof data4Layout.type === 'string' ? data4Layout.type : undefined
-
-  helpers.insertMarkers(element, data4Layout.markers, diagramType, diagramId)
-  helpersUsed.add('insertMarkers')
-
-  helpers.getConfig()
-  helpersUsed.add('getConfig')
-  const subGraphTitleTotalMargin = getSubGraphTitleTotalMargin(helpers)
-
-  const rootGroup = element.insert('g').attr('class', 'root')
-  const clustersGroup = rootGroup.insert('g').attr('class', 'clusters')
-  const edgePathsGroup = rootGroup.insert('g').attr('class', 'edgePaths')
-  const nodesGroup = rootGroup.insert('g').attr('class', 'nodes')
-  const edgeLabelsGroup = rootGroup.insert('g').attr('class', 'edgeLabels')
-
-  const nodeById = new Map<string, LayoutNode>()
-  for (const node of data4Layout.nodes) {
-    if (node?.id) nodeById.set(node.id, node)
-  }
-
-  const regularNodes = data4Layout.nodes.filter(
-    (n): n is NonClusterLayoutNode => n.isGroup !== true
+  // Place explicit nodes first so auto placement never moves an author's coordinates.
+  const ordered = [...graph.nodes].sort(
+    (a, b) =>
+      Number(valid(input.positions[b.id]) || !!b.pin) -
+      Number(valid(input.positions[a.id]) || !!a.pin)
   )
-  const clusterNodes = data4Layout.nodes.filter((n): n is ClusterLayoutNode => n.isGroup === true)
-
-  // Step 1: Insert regular nodes to measure labels & install shape `intersect` handlers
-  const nodeElems = new Map<string, NodeElement>()
-  await Promise.all(
-    regularNodes.map(async (node) => {
-      // A custom size is requested before insertNode: Mermaid wraps the label to that width and
-      // most shapes grow to it (never below what the label needs).
-      const custom = overridePositions[node.id]
-      const wantW = custom?.w && custom?.h ? custom.w : 0
-      const wantH = custom?.w && custom?.h ? custom.h : 0
-      if (wantW && wantH) {
-        node.width = wantW
-        node.height = wantH
-      }
-      const insert = async (): Promise<NodeElement> =>
-        (await helpers.insertNode(
-          nodesGroup as unknown as Parameters<InternalHelpers['insertNode']>[0],
-          node,
-          {
-            config: data4Layout.config,
-            dir: resolveNodeDir(node, nodeById, diagramDir)
+  for (const n of ordered) {
+    const fixed = input.positions[n.id] ?? n.pin
+    const p = valid(fixed)
+      ? fixed
+      : valid(seed[n.id])
+        ? {
+            x: seed[n.id].x + (deltas.get(n.id) ?? delta).x,
+            y: seed[n.id].y + (deltas.get(n.id) ?? delta).y
           }
-        )) as unknown as NodeElement
-      let nodeEl = await insert()
-      helpersUsed.add('insertNode')
-      if (wantW && wantH) {
-        // The label wraps at `node.width` and the shape adds its padding on top, so a narrow request
-        // overshoots: retry once with the overshoot taken off the wrap width.
-        const over = (node.width ?? wantW) - wantW
-        if (over > 1) {
-          const old = nodeEl.node() as unknown as Element | null
-          const next = old?.nextSibling ?? null
-          old?.remove()
-          node.width = Math.max(24, wantW - over)
-          node.height = wantH
-          nodeEl = await insert()
-          const fresh = nodeEl.node() as unknown as Element | null
-          // Keep the original stacking order (insertNode appends).
-          if (fresh && next && next.parentNode) next.parentNode.insertBefore(fresh, next)
+        : undefined
+    const custom = input.positions[n.id]
+    const width = custom?.w && Number.isFinite(custom.w) && custom.w > 0 ? custom.w : n.width
+    const height = custom?.h && Number.isFinite(custom.h) && custom.h > 0 ? custom.h : n.height
+    const box = { x: p?.x ?? 80, y: p?.y ?? 80, width, height }
+    if (!valid(fixed)) {
+      const placed = [...nodes.values()]
+      while (placed.some((other) => intersects(box, other, 16)))
+        box.x += width + graph.spacing.node + 16
+    }
+    nodes.set(n.id, box)
+  }
+  const groupById = new Map(graph.groups.map((g) => [g.id, g]))
+  const visiting = new Set<string>()
+  function placeGroup(id: string): LayoutModelGroup {
+    const existing = groups.get(id)
+    if (existing) return existing
+    const group = groupById.get(id)!
+    visiting.add(id)
+    const children: Box[] = graph.nodes.filter((n) => n.parent === id).map((n) => nodes.get(n.id)!)
+    for (const child of graph.groups)
+      if (child.parent === id && !visiting.has(child.id)) children.push(placeGroup(child.id))
+    const pad = group.padding
+    const left = children.length
+      ? Math.min(...children.map((b) => b.x - b.width / 2)) - pad.left
+      : 0
+    const right = children.length
+      ? Math.max(...children.map((b) => b.x + b.width / 2)) + pad.right
+      : Math.max(group.title?.width ?? 0, 40) + pad.left + pad.right
+    const top = children.length ? Math.min(...children.map((b) => b.y - b.height / 2)) - pad.top : 0
+    const bottom = children.length
+      ? Math.max(...children.map((b) => b.y + b.height / 2)) + pad.bottom
+      : Math.max(group.title?.height ?? 0, 20) + pad.top + pad.bottom
+    const width = Math.max(right - left, (group.title?.width ?? 0) + pad.left + pad.right)
+    const box = { x: (left + right) / 2, y: (top + bottom) / 2, width, height: bottom - top }
+    const result = { ...box, title: titleFor(group, box) }
+    groups.set(id, result)
+    visiting.delete(id)
+    return result
+  }
+  for (const group of graph.groups) placeGroup(group.id)
+  const lookup = (id: string): Box | undefined => nodes.get(id) ?? groups.get(id)
+  const edgeGroups = new Map<string, number>()
+  for (const e of graph.edges) {
+    const key = [e.source, e.target].sort().join('\0')
+    edgeGroups.set(key, (edgeGroups.get(key) ?? 0) + 1)
+  }
+  const used = new Map<string, number>()
+  const occupied: Box[] = [...nodes.values()]
+  for (const e of graph.edges) {
+    const source = lookup(e.source),
+      target = lookup(e.target)
+    if (!source || !target) continue
+    const key = [e.source, e.target].sort().join('\0')
+    const index = used.get(key) ?? 0
+    used.set(key, index + 1)
+    const parallel =
+      (index - ((edgeGroups.get(key) ?? 1) - 1) / 2) * Math.max(graph.spacing.edge, 18)
+    const dx = target.x - source.x,
+      dy = target.y - source.y
+    const length = Math.hypot(dx, dy) || 1
+    const middle = {
+      x: (source.x + target.x) / 2 - (dy / length) * parallel,
+      y: (source.y + target.y) / 2 + (dx / length) * parallel
+    }
+    const loop = e.source === e.target
+    const via = loop
+      ? {
+          x: source.x + source.width / 2 + 35 + index * 18,
+          y: source.y - source.height / 2 - 35 - index * 18
         }
-        applyCustomSize(node, nodeEl, wantW, wantH)
-      }
-      nodeElems.set(node.id, nodeEl)
-
-      if (!node.width || !node.height) {
-        const rawEl = nodeEl.node()
-        if (rawEl && 'getBBox' in rawEl && typeof rawEl.getBBox === 'function') {
-          const bbox = rawEl.getBBox()
-          node.width = bbox.width
-          node.height = bbox.height
-        }
-      }
+      : middle
+    const start = loop ? { x: source.x + source.width / 2, y: source.y } : clip(source, via)
+    const end = loop ? { x: source.x, y: source.y - source.height / 2 } : clip(target, via)
+    const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v'
+    const points: LayoutModelEdge['points'] =
+      loop || parallel
+        ? [
+            { ...start, axis },
+            { ...via, axis },
+            { ...end, axis }
+          ]
+        : [
+            { ...start, axis },
+            { ...end, axis }
+          ]
+    const result: LayoutModelEdge = {
+      points,
+      ports: {
+        source: sideFor(start.x - source.x, start.y - source.y),
+        target: sideFor(end.x - target.x, end.y - target.y)
+      },
+      curve: input.edgeCurve === 'basis' ? 'curved' : 'linear'
+    }
+    function label(
+      size: { width: number; height: number } | undefined,
+      p: Point
+    ): Point | undefined {
+      if (!size) return undefined
+      const box = { ...p, ...size }
+      while (occupied.some((other) => intersects(box, other, 4))) box.y -= size.height + 8
+      occupied.push(box)
+      return { x: box.x, y: box.y }
+    }
+    result.label = label(e.label, via)
+    result.startLabel = label(e.startLabel, {
+      x: (start.x * 3 + via.x) / 4,
+      y: (start.y * 3 + via.y) / 4
     })
-  )
-
-  // Step 2: Resolve regular node positions (explicit -> relative to dagre seed -> deterministic fallback)
-  const renderableEdges = (data4Layout.edges as LayoutEdge[]).filter((e) => !e.isLayoutOnly)
-  const resolution = resolveNodePositions(
-    regularNodes,
-    renderableEdges,
-    overridePositions,
-    seedPositions
-  )
-
-  for (const fallbackId of resolution.usedFallbackIds) {
-    const p = resolution.positions[fallbackId]
-    warnings.push(
-      `No position or dagre seed for node "${fallbackId}"; used fallback (${p.x}, ${p.y}).`
-    )
+    result.endLabel = label(e.endLabel, { x: (end.x * 3 + via.x) / 4, y: (end.y * 3 + via.y) / 4 })
+    edges.set(e.id, result)
   }
-
-  for (const node of regularNodes) {
-    const pos = resolution.positions[node.id] ?? { x: 120, y: 80 }
-    node.x = pos.x
-    node.y = pos.y
-    const nodeEl = nodeElems.get(node.id)
-    if (nodeEl) {
-      nodeEl.attr('transform', `translate(${pos.x}, ${pos.y})`)
-    }
+  // Include every drawn box, route and label before translating to the non-negative v13 page.
+  let minX = 0,
+    minY = 0,
+    maxX = 0,
+    maxY = 0
+  const include = (x: number, y: number): void => {
+    minX = Math.min(minX, x)
+    minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x)
+    maxY = Math.max(maxY, y)
   }
-
-  // Step 3: Compute nested cluster bounds bottom-up from members, then insert top-down by depth
-  const childrenByParent = new Map<string, LayoutNode[]>()
-  for (const node of data4Layout.nodes) {
-    if (node.parentId) {
-      const arr = childrenByParent.get(node.parentId) ?? []
-      arr.push(node)
-      childrenByParent.set(node.parentId, arr)
-    }
+  for (const b of [...nodes.values(), ...groups.values(), ...occupied]) {
+    include(b.x - b.width / 2, b.y - b.height / 2)
+    include(b.x + b.width / 2, b.y + b.height / 2)
   }
-
-  const computedClusters = new Set<string>()
-  const visitingClusters = new Set<string>()
-
-  async function computeClusterBounds(cluster: ClusterLayoutNode): Promise<void> {
-    if (computedClusters.has(cluster.id) || visitingClusters.has(cluster.id)) return
-    visitingClusters.add(cluster.id)
-
-    const children = childrenByParent.get(cluster.id) ?? []
-    for (const child of children) {
-      if (child.isGroup) {
-        await computeClusterBounds(child)
+  for (const e of edges.values()) for (const p of e.points) include(p.x, p.y)
+  const padding = graph.diagramPadding ?? 8
+  const offset = { x: padding - minX, y: padding - minY }
+  for (const b of nodes.values()) {
+    b.x += offset.x
+    b.y += offset.y
+  }
+  for (const b of groups.values()) {
+    b.x += offset.x
+    b.y += offset.y
+    b.title.x += offset.x
+    b.title.y += offset.y
+  }
+  for (const e of edges.values())
+    for (const p of [...e.points, e.label, e.startLabel, e.endLabel])
+      if (p) {
+        p.x += offset.x
+        p.y += offset.y
       }
-    }
-
-    let titleWidth = 0
-    let titleHeight = 0
-    if (cluster.label) {
-      const measured = await helpers.labelHelper(
-        clustersGroup as unknown as Parameters<InternalHelpers['labelHelper']>[0],
-        {
-          ...cluster,
-          width: undefined,
-          labelStyle: cluster.labelStyle ?? ''
-        }
-      )
-      helpersUsed.add('labelHelper')
-      titleWidth = measured.bbox.width
-      titleHeight = measured.bbox.height
-      measured.shapeSvg.remove()
-    }
-
-    const sidePadding = Math.max(cluster.padding ?? 8, 16)
-    const bottomPadding = sidePadding
-    const titleGap = titleHeight > 0 ? titleHeight + 14 : 0
-    const topPadding = sidePadding + titleGap
-
-    if (children.length === 0) {
-      const pos = overridePositions[cluster.id] ?? seedPositions[cluster.id] ?? { x: 100, y: 100 }
-      cluster.x = pos.x
-      cluster.y = pos.y
-      cluster.width = Math.max(120, titleWidth + sidePadding * 2)
-      cluster.height = Math.max(80, titleHeight + sidePadding * 2)
-    } else {
-      let minX = Infinity
-      let maxX = -Infinity
-      let minY = Infinity
-      let maxY = -Infinity
-
-      for (const child of children) {
-        const cx = child.x ?? 0
-        const cy = child.y ?? 0
-        const hw = (child.width ?? 0) / 2
-        const hh = (child.height ?? 0) / 2
-        if (cx - hw < minX) minX = cx - hw
-        if (cx + hw > maxX) maxX = cx + hw
-        if (cy - hh < minY) minY = cy - hh
-        if (cy + hh > maxY) maxY = cy + hh
-      }
-
-      const contentMinX = minX - sidePadding
-      const contentMaxX = maxX + sidePadding
-      const contentMinY = minY - topPadding
-      const contentMaxY = maxY + bottomPadding
-
-      const rawWidth = contentMaxX - contentMinX
-      cluster.x = (contentMinX + contentMaxX) / 2
-      cluster.y = (contentMinY + contentMaxY) / 2
-      cluster.width = Math.max(rawWidth, titleWidth + sidePadding * 2)
-      cluster.height = contentMaxY - contentMinY
-    }
-
-    visitingClusters.delete(cluster.id)
-    computedClusters.add(cluster.id)
-  }
-
-  for (const cluster of clusterNodes) {
-    await computeClusterBounds(cluster)
-  }
-
-  function clusterDepth(c: ClusterLayoutNode): number {
-    let d = 0
-    let cur: LayoutNode | undefined = c
-    const seen = new Set<string>()
-    while (cur?.parentId && !seen.has(cur.parentId)) {
-      seen.add(cur.parentId)
-      d++
-      cur = nodeById.get(cur.parentId)
-    }
-    return d
-  }
-
-  const orderedClusters = [...clusterNodes].sort((a, b) => clusterDepth(a) - clusterDepth(b))
-  const clusterDb = new Map<string, { node: ClusterLayoutNode }>()
-  for (const cluster of orderedClusters) {
-    await helpers.insertCluster(clustersGroup, cluster)
-    helpersUsed.add('insertCluster')
-    clusterDb.set(cluster.id, { node: cluster })
-  }
-
-  // Step 4: Route clipped straight/bezier edges, parallel offsets, self-loops, and midpoint labels
-  const pairGroups = new Map<string, LayoutEdge[]>()
-  const selfGroups = new Map<string, LayoutEdge[]>()
-  for (const edge of renderableEdges) {
-    const a = edge.start ?? edge.source ?? ''
-    const b = edge.end ?? edge.target ?? ''
-    if (a && a === b) {
-      const list = selfGroups.get(a) ?? []
-      list.push(edge)
-      selfGroups.set(a, list)
-      continue
-    }
-    const key = a < b ? `${a}::${b}` : `${b}::${a}`
-    const list = pairGroups.get(key) ?? []
-    list.push(edge)
-    pairGroups.set(key, list)
-  }
-
-  await Promise.all(
-    renderableEdges.map(async (edge) => {
-      const startId = edge.start ?? edge.source ?? ''
-      const endId = edge.end ?? edge.target ?? ''
-      const startNode = nodeById.get(startId)
-      const endNode = nodeById.get(endId)
-      if (!startNode || !endNode) {
-        warnings.push(`Edge "${edge.id}" missing endpoint (${startId} -> ${endId}).`)
-        return
-      }
-
-      const edgeCopy: LayoutEdge = { ...edge }
-      // Prevent insertEdge from double-cutting against edge.points when endpoints are already clipped
-      edgeCopy.fromCluster = undefined
-      edgeCopy.toCluster = undefined
-
-      if (hasAnyEdgeLabel(edgeCopy)) {
-        await helpers.insertEdgeLabel(edgeLabelsGroup, edgeCopy)
-        helpersUsed.add('insertEdgeLabel')
-      }
-
-      const sx = startNode.x ?? 0
-      const sy = startNode.y ?? 0
-      const ex = endNode.x ?? 0
-      const ey = endNode.y ?? 0
-
-      if (startNode === endNode) {
-        const selfSiblings = selfGroups.get(startId) ?? [edge]
-        const selfIdx = Math.max(0, selfSiblings.indexOf(edge))
-        const hw = (startNode.width ?? 40) / 2
-        const hh = (startNode.height ?? 40) / 2
-        const span = Math.max(24, Math.min(48, hw * 0.6))
-        const depth = 36 + selfIdx * 28
-        const ctrl1 = { x: sx - span / 2, y: sy - hh - depth }
-        const ctrl2 = { x: sx + span / 2, y: sy - hh - depth }
-        const fallbackStart = { x: sx - span / 2, y: sy - hh }
-        const fallbackEnd = { x: sx + span / 2, y: sy - hh }
-        const p0 =
-          typeof startNode.intersect === 'function'
-            ? finitePoint(startNode.intersect(ctrl1), fallbackStart)
-            : fallbackStart
-        const p1 =
-          typeof endNode.intersect === 'function'
-            ? finitePoint(endNode.intersect(ctrl2), fallbackEnd)
-            : fallbackEnd
-        edgeCopy.points = [p0, ctrl1, ctrl2, p1]
-        edgeCopy.curve = 'basis'
-        // Pitfall 3 guard: populate edge.x/edge.y compensating for subGraphTitleTotalMargin / 2
-        edgeCopy.x = sx
-        edgeCopy.y = sy - hh - depth - subGraphTitleTotalMargin / 2
-      } else {
-        const key = startId < endId ? `${startId}::${endId}` : `${endId}::${startId}`
-        const siblings = pairGroups.get(key) ?? [edge]
-
-        if (siblings.length > 1) {
-          const idx = siblings.indexOf(edge)
-          const baseP0 =
-            typeof startNode.intersect === 'function'
-              ? finitePoint(startNode.intersect({ x: ex, y: ey }), { x: sx, y: sy })
-              : { x: sx, y: sy }
-          const baseP1 =
-            typeof endNode.intersect === 'function'
-              ? finitePoint(endNode.intersect({ x: sx, y: sy }), { x: ex, y: ey })
-              : { x: ex, y: ey }
-          const baseDx = baseP1.x - baseP0.x
-          const baseDy = baseP1.y - baseP0.y
-          const baseSegOk =
-            Math.hypot(baseDx, baseDy) >= 2 && baseDx * (ex - sx) + baseDy * (ey - sy) > 0
-          const anchorX = baseSegOk ? (baseP0.x + baseP1.x) / 2 : (sx + ex) / 2
-          const anchorY = baseSegOk ? (baseP0.y + baseP1.y) / 2 : (sy + ey) / 2
-
-          const step = siblings.some(hasAnyEdgeLabel) ? 48 : 28
-          const offset = (idx - (siblings.length - 1) / 2) * step
-          const dx = ex - sx
-          const dy = ey - sy
-          const len = Math.hypot(dx, dy) || 1
-          const sign = startId < endId ? 1 : -1
-          const nx = (-dy / len) * sign
-          const ny = (dx / len) * sign
-          const midPt = {
-            x: anchorX + nx * offset,
-            y: anchorY + ny * offset
-          }
-          const rawP0 =
-            typeof startNode.intersect === 'function'
-              ? finitePoint(startNode.intersect(midPt), { x: sx, y: sy })
-              : { x: sx, y: sy }
-          const rawP1 =
-            typeof endNode.intersect === 'function'
-              ? finitePoint(endNode.intersect(midPt), { x: ex, y: ey })
-              : { x: ex, y: ey }
-          // Pitfall 2 guard: prevent zero-length/inverted segments from producing NaN paths
-          const segOk =
-            Math.hypot(rawP1.x - rawP0.x, rawP1.y - rawP0.y) >= 2 &&
-            (rawP1.x - rawP0.x) * (ex - sx) + (rawP1.y - rawP0.y) * (ey - sy) > 0
-          const p0 = segOk ? rawP0 : baseSegOk ? baseP0 : { x: sx, y: sy }
-          const p1 = segOk
-            ? rawP1
-            : baseSegOk
-              ? baseP1
-              : Math.hypot(ex - sx, ey - sy) >= 2
-                ? { x: ex, y: ey }
-                : { x: sx + 2, y: sy }
-          edgeCopy.points = [p0, midPt, p1]
-          edgeCopy.curve = 'basis'
-          // Pitfall 3 guard: compensate for positionEdgeLabel's + subGraphTitleTotalMargin / 2
-          edgeCopy.x = 0.25 * ((p0.x + p1.x) / 2) + 0.75 * midPt.x
-          edgeCopy.y = 0.25 * ((p0.y + p1.y) / 2) + 0.75 * midPt.y - subGraphTitleTotalMargin / 2
-        } else {
-          const rawP0 =
-            typeof startNode.intersect === 'function'
-              ? finitePoint(startNode.intersect({ x: ex, y: ey }), { x: sx, y: sy })
-              : { x: sx, y: sy }
-          const rawP1 =
-            typeof endNode.intersect === 'function'
-              ? finitePoint(endNode.intersect({ x: sx, y: sy }), { x: ex, y: ey })
-              : { x: ex, y: ey }
-          const centerDist = Math.hypot(ex - sx, ey - sy)
-          const segDx = rawP1.x - rawP0.x
-          const segDy = rawP1.y - rawP0.y
-          const segLen = Math.hypot(segDx, segDy)
-          const sameDir = segDx * (ex - sx) + segDy * (ey - sy) > 0
-          // Pitfall 2 guard: touching/overlapping nodes produce >= 2px non-degenerate segment
-          const p0 = segLen >= 2 && sameDir ? rawP0 : { x: sx, y: sy }
-          const p1 =
-            segLen >= 2 && sameDir
-              ? rawP1
-              : centerDist >= 2
-                ? { x: ex, y: ey }
-                : { x: sx + 2, y: sy }
-
-          if (singleEdgeCurve === 'basis') {
-            const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 }
-            edgeCopy.points = [p0, mid, p1]
-            edgeCopy.curve = 'basis'
-          } else {
-            edgeCopy.points = [p0, p1]
-            edgeCopy.curve = 'linear'
-          }
-          // Pitfall 3 guard
-          edgeCopy.x = (p0.x + p1.x) / 2
-          edgeCopy.y = (p0.y + p1.y) / 2 - subGraphTitleTotalMargin / 2
-        }
-      }
-
-      // Pitfall 1 guard: always pass skipIntersect = true (2-point arrays crash Mermaid's slicer)
-      const paths = helpers.insertEdge(
-        edgePathsGroup,
-        edgeCopy,
-        clusterDb,
-        diagramType,
-        startNode,
-        endNode,
-        diagramId,
-        true
-      )
-      helpersUsed.add('insertEdge')
-
-      if (hasAnyEdgeLabel(edgeCopy)) {
-        helpers.positionEdgeLabel(edgeCopy, paths)
-        helpersUsed.add('positionEdgeLabel')
-      }
-    })
-  )
-
-  helpers.log.debug('studio-fixed layout completed', {
-    nodes: regularNodes.length,
-    clusters: clusterNodes.length,
-    edges: renderableEdges.length
-  })
-  helpersUsed.add('log')
-
-  lastTelemetry = {
-    layoutName: STUDIO_FIXED_LAYOUT,
-    diagramId: data4Layout.diagramId,
-    diagramType,
-    nodeCount: regularNodes.length,
-    clusterCount: clusterNodes.length,
-    edgeCount: renderableEdges.length,
-    usedOverrideIds: resolution.usedOverrideIds,
-    usedSeedIds: resolution.usedSeedIds,
-    usedFallbackIds: resolution.usedFallbackIds,
-    helpersUsed: Array.from(helpersUsed).sort(),
-    warnings,
-    durationMs: performance.now() - t0
+  return {
+    model: {
+      width: maxX - minX + padding * 2,
+      height: maxY - minY + padding * 2,
+      nodes,
+      edges,
+      groups,
+      direction: graph.direction
+    },
+    offset
   }
 }
 
-export const studioFixedLoader: LayoutLoaderDefinition = {
+/** Synchronous and side-effect-free; pass positions in ctx.options.studioFixed. */
+export function studioFixedLayout(graph: LayoutGraph, ctx?: LayoutContext): LayoutModel {
+  return compute(
+    graph,
+    (ctx?.options?.studioFixed as LayoutPositionsInput | undefined) ?? { positions: {} }
+  ).model
+}
+export const studioFixedLoader: LayoutLoader = {
   name: STUDIO_FIXED_LAYOUT,
-  loader: async () => ({
-    render: renderStudioFixed
-  })
+  supports: ['pin'],
+  loader: async () => (graph, ctx) => {
+    const result = compute(
+      graph,
+      active?.input ??
+        (ctx?.options?.studioFixed as LayoutPositionsInput | undefined) ?? { positions: {} }
+    )
+    if (active) active.offset = result.offset
+    return result.model
+  }
 }
 
-/**
- * Registers the `studio-fixed` layout loader once per Mermaid instance.
- * Safe to call repeatedly across mounts or re-renders.
- */
-export function registerStudioFixed(mermaid: Mermaid): void {
-  if (registeredMermaids.has(mermaid)) return
-  mermaid.registerLayoutLoaders([studioFixedLoader])
-  registeredMermaids.add(mermaid)
+/** Read source ids and root-relative centres directly from the v13 SVG. */
+export function seedPositionsFromSvg(svg: SVGSVGElement | Element): PositionMap {
+  const root = svg.tagName.toLowerCase() === 'svg' ? svg : svg.querySelector('svg')
+  if (!root) return {}
+  const offsetX = Number(root.getAttribute('data-studio-offset-x') ?? 0)
+  const offsetY = Number(root.getAttribute('data-studio-offset-y') ?? 0)
+  const rootGraphics = root as SVGGraphicsElement
+  const rootCTM = typeof rootGraphics.getCTM === 'function' ? rootGraphics.getCTM() : null
+  const positions: PositionMap = {}
+  root.querySelectorAll('g.node[data-id], g.rough-node[data-id]').forEach((el) => {
+    const id = el.getAttribute('data-id')!
+    const graphics = el as SVGGraphicsElement
+    const matrix = typeof graphics.getCTM === 'function' ? graphics.getCTM() : null
+    if (matrix && rootCTM) {
+      const relative = rootCTM.inverse().multiply(matrix)
+      positions[id] = { x: relative.e - offsetX, y: relative.f - offsetY }
+      return
+    }
+    let x = 0,
+      y = 0
+    for (
+      let current: Element | null = el;
+      current && current !== root;
+      current = current.parentElement
+    ) {
+      const match = (current.getAttribute('transform') ?? '').match(
+        /translate\(\s*([-+\d.eE]+)(?:[\s,]+([-+\d.eE]+))?\s*\)/
+      )
+      if (match) {
+        x += Number(match[1])
+        y += Number(match[2] ?? 0)
+      }
+    }
+    positions[id] = { x: x - offsetX, y: y - offsetY }
+  })
+  return positions
 }

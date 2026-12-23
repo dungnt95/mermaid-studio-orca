@@ -47,6 +47,7 @@ export function normalizeLabel(text: string | undefined): string {
   if (text === undefined) return ''
   // Mermaid stores entity codes in its placeholder form (ﬂ°°35¶ß = &#35;).
   const restored = text
+    .replace(/&#(\d+);/g, (_m, n: string) => `#${n};`)
     .replace(/ﬂ°°(\d+)¶ß/g, (_m, n: string) => `#${n};`)
     .replace(/ﬂ°(\w+)¶ß/g, (_m, n: string) => `#${n};`)
   return decodeLabel(restored)

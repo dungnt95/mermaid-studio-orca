@@ -1,14 +1,13 @@
 import type { LayoutSidecar } from '../core/layout/sidecar'
 
-/** Which custom editor entry opened the document. Orca does not tell a text editor the file
- *  name, so each manifest entry (editor/mmd.html, editor/md.html) declares its kind. */
-export type FileKind = 'mermaid' | 'markdown'
+/** Orca does not tell a text editor the file name, so each entry declares its kind. */
+export type FileKind = 'mermaid' | 'markdown' | 'json' | 'yaml'
 
 /**
  * The document as the app sees it: the file text with the embedded layout line removed, plus
  * the parsed layout (the former `<file>.mermaid-layout.json` sidecar, now stored as a
  * `%% studio-layout: …` comment on the last line of each diagram; see layoutComment.ts).
- * `layout` is null when the file has none.
+ * `layout` is null when the file has none and for raw JSON/YAML documents.
  */
 export type DocValue = {
   text: string

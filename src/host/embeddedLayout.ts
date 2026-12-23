@@ -44,6 +44,7 @@ function toBlock(payload: string, index: number, strippedText: string): LayoutBl
  * only gone from the file at the next write. An undecodable comment stays in the text.
  */
 export function splitEmbeddedLayout(fileText: string, fileKind: FileKind): DocValue {
+  if (fileKind === 'json' || fileKind === 'yaml') return { text: fileText, layout: null }
   const legacy = splitLegacyFrontmatter(fileText)
   let text = legacy.text
   const blocks: LayoutBlock[] = []
@@ -76,7 +77,8 @@ export function splitEmbeddedLayout(fileText: string, fileKind: FileKind): DocVa
 /** Inverse of {@link splitEmbeddedLayout}; never writes the legacy frontmatter line. */
 export function joinEmbeddedLayout(value: DocValue, fileKind: FileKind): string {
   const { text, layout } = value
-  if (!layout || layout.blocks.length === 0) return text
+  if (fileKind === 'json' || fileKind === 'yaml' || !layout || layout.blocks.length === 0)
+    return text
 
   if (fileKind === 'mermaid') {
     if (!isFlowchart(text)) return text

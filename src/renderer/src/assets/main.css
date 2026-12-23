@@ -826,6 +826,9 @@ html.dark .preview-pane[data-canvas-theme='light'] {
 
 .preview-placeholder.is-error {
   color: var(--danger);
+  padding: 24px;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 /* Empty State */

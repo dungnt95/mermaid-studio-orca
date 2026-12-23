@@ -59,6 +59,7 @@ export function renameState(m: StateModel, args: { id: string; label: string }):
   const label = plainToLabel(args.label)
   const pb = new PatchBuilder(m)
   const first = info.descStmts[0] !== undefined ? m.stmts[info.descStmts[0]] : undefined
+  for (const index of info.descStmts.slice(1)) pb.deleteStmt(index)
 
   if (label === '') {
     if (!first) return fail('Nothing to clear')
@@ -66,12 +67,12 @@ export function renameState(m: StateModel, args: { id: string; label: string }):
     if (first.quoted && (first.opens || first.type))
       pb.replace(first.textFrom! - 1, first.idFrom!, '')
     else if (first.quoted) pb.replace(first.from, first.to, info.id)
-    else if (info.mentions.length === 1) pb.replace(first.from, first.to, info.id)
+    else if (info.mentions.every((index) => info.descStmts.includes(index)))
+      pb.replace(first.from, first.to, info.id)
     else pb.deleteStmt(first.index)
-    const nextDesc = info.descStmts[1] !== undefined ? m.stmts[info.descStmts[1]].text : undefined
     return done(pb, {
       expect: (s) => {
-        s.states[info.id].label = normalizeLabel(nextDesc || info.id)
+        s.states[info.id].label = normalizeLabel(info.id)
         return s
       }
     })

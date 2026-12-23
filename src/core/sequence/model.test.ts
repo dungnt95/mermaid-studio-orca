@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { SEQ_FIXTURES } from './fixtures'
 import { extractSeqSnapshot, verifySeqModel } from './gate'
 import { buildSeqModel } from './model'
+import { stmtMessages } from './snapshot'
 
 beforeAll(() => {
   mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
@@ -40,14 +41,17 @@ describe('sequence model corpus', () => {
     })
   }
 
-  it('numbers db messages like Mermaid (ids match statement dbIndex)', async () => {
+  it('indexes the parsed sequence statements including activations', async () => {
     const text = SEQ_FIXTURES.activations
     const model = buildSeqModel(text)
-    const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
-    const msgs = (diag.db as unknown as { getMessages(): { id: string }[] }).getMessages()
-    expect(msgs.length).toBe(model.dbCount)
+    const snap = await extractSeqSnapshot(text)
+    expect(snap.messages.length).toBe(model.dbCount)
     for (const st of model.stmts) {
-      if (st.dbIndex >= 0) expect(msgs[st.dbIndex].id).toBe(String(st.dbIndex))
+      if (st.dbIndex >= 0) {
+        expect(snap.messages.slice(st.dbIndex, st.dbIndex + st.dbCount)).toMatchObject(
+          stmtMessages(model, st)
+        )
+      }
     }
   })
 

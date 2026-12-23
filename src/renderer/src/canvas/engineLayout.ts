@@ -1,42 +1,11 @@
-import mermaid, { type MermaidConfig } from 'mermaid'
+import type { MermaidConfig } from 'mermaid'
 import { renderMermaid } from '../mermaidRender'
 import type { PositionMap } from '../layout'
-import { seedPositionsFromSvg, type DiagramDbLike } from '../layout'
-import { readConfigLayoutFrontmatter } from '../components/frontmatter'
+import { seedPositionsFromSvg } from '../layout'
+import { withFrontmatterLayout } from '../components/frontmatter'
 import { positionsEqual, snapToGrid } from './manualLayout'
 
 export type EngineChoice = 'dagre' | 'elk'
-
-const FRONTMATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/
-const LAYOUT_LINE_RE = /^(\s+layout:\s*['"]?)(dagre|elk)(['"]?\s*(?:#.*)?)$/
-
-/**
- * Rewrites an existing `config.layout` frontmatter value to `engine`. Texts without such a value
- * are returned unchanged (the engine then comes from the app setting, not the file).
- */
-export function withFrontmatterLayout(text: string, engine: EngineChoice): string {
-  const current = readConfigLayoutFrontmatter(text)
-  if (current === null || current === engine) return text
-  const match = FRONTMATTER_RE.exec(text)
-  if (!match) return text
-  const bodyStart = match[0].indexOf(match[1])
-  const lines = match[1].split(/(\r?\n)/) // keeps EOF separators at odd indexes
-  let configSeen = false
-  let offset = bodyStart
-  for (let i = 0; i < lines.length; i += 2) {
-    const line = lines[i]
-    if (/^config:/.test(line)) configSeen = true
-    else if (configSeen) {
-      const m = LAYOUT_LINE_RE.exec(line)
-      if (m) {
-        const from = offset + m[1].length
-        return text.slice(0, from) + engine + text.slice(from + m[2].length)
-      }
-    }
-    offset += line.length + (lines[i + 1]?.length ?? 0)
-  }
-  return text
-}
 
 /** Smallest single replacement turning `current` into `next`; null when equal. */
 export function minimalChange(
@@ -88,8 +57,7 @@ export async function computeEngineLayout(
   try {
     const svgEl = host.querySelector('svg')
     if (!svgEl) return {}
-    const diagram = await mermaid.mermaidAPI.getDiagramFromText(source)
-    const raw = seedPositionsFromSvg(svgEl, diagram.db as unknown as DiagramDbLike)
+    const raw = seedPositionsFromSvg(svgEl)
     const out: PositionMap = {}
     for (const [id, pos] of Object.entries(raw)) {
       out[id] = { x: snapToGrid(pos.x), y: snapToGrid(pos.y) }

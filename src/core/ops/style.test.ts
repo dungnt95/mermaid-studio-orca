@@ -2,8 +2,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import fc from 'fast-check'
-import mermaid from 'mermaid'
 import { describe, expect, it } from 'vitest'
+import { prepareMermaid } from '../mermaidPrepare'
 import {
   buildModel,
   compareModel,
@@ -90,10 +90,9 @@ async function runAndVerify(
 }
 
 async function getDbClasses(text: string): Promise<Map<string, { styles: string[] }>> {
-  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
-  const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
-  const db = diag.db as unknown as { getClasses(): Map<string, { styles: string[] }> }
-  return db.getClasses()
+  const prepared = await prepareMermaid(text)
+  const model = prepared.parse.model as { classes: Array<{ id: string; styles: string[] }> }
+  return new Map(model.classes.map((entry) => [entry.id, entry]))
 }
 
 describe('ops/style.ts', () => {

@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
+import { extractDb } from '../../../core/flow'
 import {
   bbox,
   computeAnchorPanDelta,
   edgeMidpoint,
   locate,
   projectBoxWithPanzoom,
-  sampleEdgePathPoints,
-  type FlowDbLike
+  sampleEdgePathPoints
 } from './adapter'
 
 function mountSvg(markup: string): SVGSVGElement {
@@ -36,116 +36,39 @@ function mockRect(
 }
 
 describe('adapter.ts', () => {
-  it('locates standard nodes, special-char IDs, icon/rough shapes, edges by id/index, edge labels, and clusters while ignoring <defs>', () => {
+  it('locates v13 nodes, clusters, labels and stroke paths in source order', async () => {
     const svg = mountSvg(`
-      <svg id="ms-1" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <filter id="ms-1-drop-shadow"><feDropShadow /></filter>
-        </defs>
-        <g class="clusters">
-          <g class="cluster" id="ms-1-drop-shadow"><rect /></g>
-          <g class="cluster" id="ms-1-S1"><rect /></g>
-        </g>
+      <svg id="ms-1">
+        <defs><g class="node" data-id="A" /></defs>
+        <g class="clusters"><g class="cluster" data-id="G" data-ast="s:G" /></g>
         <g class="edgePaths">
-          <!-- Deliberately out of source order to mimic Dagre cluster painting -->
-          <path data-edge="true" data-et="edge" data-id="e1" id="ms-1-e1" d="M 10 10 L 80 10" />
-          <path data-edge="true" data-et="edge" data-id="L_a.b_c:d_0" id="ms-1-L_a.b_c:d_0" d="M 0 0 L 50 50" />
-          <path data-edge="true" data-et="edge" data-id="L_a.b_c:d_2" id="ms-1-L_a.b_c:d_2" d="M 0 10 L 50 60" />
+          <g class="edge" data-id="L_B_A_0"><path class="marker" d="M 0 0" /><path d="M 2 2 L 1 1" /></g>
+          <g class="edge" data-id="L_A_B_0"><path d="M 1 1 L 2 2" /><path class="marker" /></g>
         </g>
-        <g class="edgeLabels">
-          <g class="edgeLabel"><g class="label" data-id="L_a.b_c:d_0"><foreignObject><span>first</span></foreignObject></g></g>
-          <g class="edgeLabel"><g class="label" data-id="e1"><foreignObject><span>custom</span></foreignObject></g></g>
-        </g>
+        <g class="edgeLabels"><g class="edgeLabel" data-id="L_A_B_0"><text>first</text></g></g>
         <g class="nodes">
-          <g class="node default" id="ms-1-flowchart-a.b-0"><rect /></g>
-          <g class="icon-shape default" id="ms-1-flowchart-c:d-1"><rect /></g>
-          <g class="rough-node default" id="ms-1-flowchart-e/f-3"><path /></g>
+          <g class="node" data-id="A" data-ast="n:A"><text>Alpha</text></g>
+          <g class="node" data-id="B" data-ast="n:B"><text>Beta</text></g>
         </g>
       </svg>
     `)
-
-    const db: FlowDbLike = {
-      getVertices: () =>
-        new Map([
-          ['a.b', { id: 'a.b', domId: 'flowchart-a.b-0', text: 'Alpha' }],
-          ['c:d', { id: 'c:d', domId: 'flowchart-c:d-1', text: 'Beta' }],
-          ['e/f', { id: 'e/f', domId: 'flowchart-e/f-3', text: 'Gamma' }]
-        ]),
-      getEdges: () => [
-        { id: 'L_a.b_c:d_0', start: 'a.b', end: 'c:d', text: 'first' },
-        { id: 'L_a.b_c:d_2', start: 'a.b', end: 'c:d' },
-        { id: 'e1', start: 'c:d', end: 'e/f', text: 'custom', isUserDefinedId: true }
-      ],
-      getSubGraphs: () => [
-        { id: 'drop-shadow', title: 'Shadow Group', nodes: ['a.b'] },
-        { id: 'S1', title: 'Group 1', nodes: ['c:d'] }
-      ]
-    }
-
-    const res = locate(svg, db, 'ms-1')
-
-    expect(res.diagramId).toBe('ms-1')
-    expect(res.nodes.get('a.b')?.getAttribute('id')).toBe('ms-1-flowchart-a.b-0')
-    expect(res.nodes.get('c:d')?.getAttribute('class')).toContain('icon-shape')
-    expect(res.nodes.get('e/f')?.getAttribute('class')).toContain('rough-node')
-
-    // Edges preserve 0-based source order despite DOM reordering
-    expect(res.edgesByIndex.get(0)?.getAttribute('data-id')).toBe('L_a.b_c:d_0')
-    expect(res.edgesByIndex.get(1)?.getAttribute('data-id')).toBe('L_a.b_c:d_2')
-    expect(res.edgesByIndex.get(2)?.getAttribute('data-id')).toBe('e1')
-    expect(res.edges.get('e1')?.getAttribute('id')).toBe('ms-1-e1')
-
-    // Edge labels mapped by id and index
-    expect(res.edgeLabels.get('L_a.b_c:d_0')?.textContent).toBe('first')
-    expect(res.edgeLabelsByIndex.get(2)?.textContent).toBe('custom')
-    expect(res.edgeLabelsByIndex.get(1)).toBeUndefined()
-
-    // Cluster named 'drop-shadow' resolved outside <defs>
-    expect(res.clusters.get('drop-shadow')?.tagName.toLowerCase()).toBe('g')
-    expect(res.clusters.get('S1')?.getAttribute('id')).toBe('ms-1-S1')
-
+    const db = await extractDb('flowchart LR\nsubgraph G\nA -->|first| B\nend\nB --> A')
+    const res = locate(svg, db)
+    expect(res.nodes.get('A')?.textContent).toBe('Alpha')
+    expect(res.nodes.get('B')?.textContent).toBe('Beta')
+    expect(res.clusters.get('G')?.getAttribute('data-ast')).toBe('s:G')
+    expect(res.edgesByIndex.get(0)?.getAttribute('d')).toBe('M 1 1 L 2 2')
+    expect(res.edgesByIndex.get(1)?.getAttribute('d')).toBe('M 2 2 L 1 1')
+    expect(res.edgeLabelsByIndex.get(0)?.textContent).toBe('first')
     expect(res.unlocated).toEqual({ nodes: [], edges: [], clusters: [] })
   })
 
-  it('reports collapsed subgraph omissions in unlocated when getData() excludes hidden items', () => {
-    const svg = mountSvg(`
-      <svg id="d2">
-        <g class="nodes">
-          <g class="node default" id="d2-SG1"><rect /></g>
-          <g class="node default" id="d2-flowchart-Z-1"><rect /></g>
-        </g>
-        <g class="edgePaths">
-          <path data-edge="true" data-id="L_SG1_Z_0" d="M 0 0 L 10 10" />
-        </g>
-      </svg>
-    `)
-
-    const db: FlowDbLike = {
-      getVertices: () =>
-        new Map([
-          ['A', { id: 'A', domId: 'flowchart-A-0' }],
-          ['Z', { id: 'Z', domId: 'flowchart-Z-1' }]
-        ]),
-      getEdges: () => [
-        { id: 'L_A_B_0', start: 'A', end: 'B' },
-        { id: 'L_SG1_Z_0', start: 'SG1', end: 'Z' }
-      ],
-      getSubGraphs: () => [{ id: 'SG1', title: 'Collapsed', nodes: ['A'] }],
-      getData: () => ({
-        nodes: [
-          { id: 'SG1', domId: 'SG1', isGroup: true, shape: 'collapsedGroup' },
-          { id: 'Z', domId: 'flowchart-Z-1' }
-        ],
-        edges: [{ id: 'L_SG1_Z_0', start: 'SG1', end: 'Z' }]
-      })
-    }
-
-    const res = locate(svg, db)
-    expect(res.clusters.get('SG1')?.getAttribute('id')).toBe('d2-SG1')
-    expect(res.nodes.get('Z')?.getAttribute('id')).toBe('d2-flowchart-Z-1')
-    expect(res.unlocated.nodes).toEqual([{ id: 'A', reason: 'hidden_by_collapsed_subgraph' }])
+  it('reports source elements absent from the rendered SVG', async () => {
+    const db = await extractDb('flowchart LR\nA --> B')
+    const res = locate(mountSvg('<svg><g class="nodes"><g data-id="A" /></g></svg>'), db)
+    expect(res.unlocated.nodes).toEqual([{ id: 'B', reason: 'missing_node_element' }])
     expect(res.unlocated.edges).toEqual([
-      { id: 'L_A_B_0', index: 0, reason: 'dropped_by_collapsed_subgraph' }
+      { id: 'L_A_B_0', index: 0, reason: 'missing_edge_element' }
     ])
   })
 

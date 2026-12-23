@@ -1,47 +1,4 @@
-export interface FlowVertexLike {
-  id: string
-  domId: string
-  text?: string
-}
-
-export interface FlowEdgeLike {
-  id?: string
-  start: string
-  end: string
-  text?: string
-  isUserDefinedId?: boolean
-}
-
-export interface FlowSubGraphLike {
-  id: string
-  title: string
-  nodes: string[]
-  metadata?: Record<string, unknown>
-}
-
-export interface LayoutNodeLike {
-  id: string
-  domId?: string
-  isGroup?: boolean
-  shape?: string
-}
-
-export interface LayoutEdgeLike {
-  id: string
-  start?: string
-  end?: string
-  isUserDefinedId?: boolean
-}
-
-export interface FlowDbLike {
-  getVertices(): Map<string, FlowVertexLike> | Record<string, FlowVertexLike>
-  getEdges(): FlowEdgeLike[]
-  getSubGraphs(): FlowSubGraphLike[]
-  getData?: () => {
-    nodes: LayoutNodeLike[]
-    edges: LayoutEdgeLike[]
-  }
-}
+import type { ExtractedFlowDb } from '../../../core/flow'
 
 export interface UnlocatedItem {
   id: string
@@ -79,55 +36,31 @@ export interface PanzoomTransform {
   scale: number
 }
 
-function prefixDomId(diagramId: string, rawId: string): string {
-  return diagramId ? `${diagramId}-${rawId}` : rawId
-}
-
-function iterVertices(
-  raw: Map<string, FlowVertexLike> | Record<string, FlowVertexLike>
-): Iterable<FlowVertexLike> {
-  if (raw instanceof Map) {
-    return raw.values()
-  }
-  return Object.values(raw)
-}
-
 /**
- * Maps Mermaid flowchart source node IDs, edge IDs/indices, edge labels, and subgraph IDs
- * back to their rendered SVG DOM elements within a single render pass.
- *
- * Uses Map-based attribute indexing (excluding `<defs>`) so arbitrary IDs containing
- * `-`, `_`, `.`, `:`, `/` and non-`.node` shape classes (`icon-shape`, `image-shape`,
- * `rough-node`) resolve reliably without CSS selector escaping issues.
+ * Maps source entities to the v13 SVG, using data-id instead of CSS-escaped selectors.
+ * Edge groups contain both the actual stroke and arrowhead paths; use the stroke only.
  */
-export function locate(svgRoot: SVGSVGElement, db: FlowDbLike, diagramId?: string): LocateResult {
+export function locate(
+  svgRoot: SVGSVGElement,
+  db: ExtractedFlowDb,
+  diagramId?: string
+): LocateResult {
   const resolvedDiagramId = diagramId ?? svgRoot.getAttribute('id') ?? ''
+  const nodeElements = new Map<string, Element>()
+  const clusterElements = new Map<string, Element>()
+  const edgeElements = new Map<string, Element>()
+  const labelElements = new Map<string, Element>()
 
-  const elById = new Map<string, Element>()
-  for (const el of svgRoot.querySelectorAll('[id]')) {
+  for (const el of svgRoot.querySelectorAll('[data-id]')) {
     if (el.closest('defs')) continue
-    const id = el.getAttribute('id')
-    if (id && !elById.has(id)) {
-      elById.set(id, el)
-    }
-  }
-
-  const edgePathByDataId = new Map<string, Element>()
-  for (const el of svgRoot.querySelectorAll(
-    'path[data-edge="true"], .edgePaths path[data-id], path.flowchart-link[data-id]'
-  )) {
-    const dataId = el.getAttribute('data-id')
-    if (dataId && !edgePathByDataId.has(dataId)) {
-      edgePathByDataId.set(dataId, el)
-    }
-  }
-
-  const edgeLabelByDataId = new Map<string, Element>()
-  for (const labelGroup of svgRoot.querySelectorAll('.edgeLabels .edgeLabel')) {
-    const inner = labelGroup.querySelector('.label[data-id], [data-id]')
-    const dataId = inner?.getAttribute('data-id') ?? labelGroup.getAttribute('data-id')
-    if (dataId && !edgeLabelByDataId.has(dataId)) {
-      edgeLabelByDataId.set(dataId, labelGroup)
+    const id = el.getAttribute('data-id')
+    if (!id) continue
+    if (el.matches('.nodes > [data-id]')) nodeElements.set(id, el)
+    else if (el.matches('.cluster[data-id]')) clusterElements.set(id, el)
+    else if (el.matches('.edgeLabels .edgeLabel[data-id]')) labelElements.set(id, el)
+    else if (el.matches('.edgePaths .edge[data-id]')) {
+      const path = el.querySelector('path:not(.marker)')
+      if (path) edgeElements.set(id, path)
     }
   }
 
@@ -137,103 +70,35 @@ export function locate(svgRoot: SVGSVGElement, db: FlowDbLike, diagramId?: strin
   const edgeLabels = new Map<string, Element>()
   const edgeLabelsByIndex = new Map<number, Element>()
   const clusters = new Map<string, Element>()
-  const unlocated: LocateResult['unlocated'] = {
-    nodes: [],
-    edges: [],
-    clusters: []
+  const unlocated: LocateResult['unlocated'] = { nodes: [], edges: [], clusters: [] }
+
+  for (const sg of db.subgraphs) {
+    const el = clusterElements.get(sg.id) ?? nodeElements.get(sg.id)
+    if (el) clusters.set(sg.id, el)
+    else unlocated.clusters.push({ id: sg.id, reason: 'missing_cluster_element' })
   }
-
-  const subGraphs = db.getSubGraphs()
-  const subGraphIds = new Set(subGraphs.map((sg) => sg.id))
-  const data = typeof db.getData === 'function' ? db.getData() : null
-  const layoutGroupIds = new Set<string>()
-
-  if (data) {
-    for (const n of data.nodes) {
-      if (n.isGroup || n.shape === 'collapsedGroup') {
-        layoutGroupIds.add(n.id)
-      }
-    }
+  const subgraphIds = new Set(db.subgraphs.map((sg) => sg.id))
+  for (const id of db.vertexIds) {
+    if (subgraphIds.has(id)) continue
+    const el = nodeElements.get(id)
+    if (el) nodes.set(id, el)
+    else unlocated.nodes.push({ id, reason: 'missing_node_element' })
   }
-
-  // 1. Locate clusters (subgraphs)
-  for (const sg of subGraphs) {
-    const expectedId = prefixDomId(resolvedDiagramId, sg.id)
-    const el = elById.get(expectedId)
-    if (el) {
-      clusters.set(sg.id, el)
+  for (const edge of db.edges) {
+    const id = edge.id ?? `L_${edge.start}_${edge.end}_${edge.index}`
+    const path = edgeElements.get(id)
+    if (path) {
+      edges.set(id, path)
+      edgesByIndex.set(edge.index, path)
     } else {
-      const reason =
-        data && !layoutGroupIds.has(sg.id)
-          ? 'hidden_by_collapsed_ancestor'
-          : 'missing_cluster_element'
-      unlocated.clusters.push({ id: sg.id, reason })
+      unlocated.edges.push({ id, index: edge.index, reason: 'missing_edge_element' })
+    }
+    const label = labelElements.get(id)
+    if (label) {
+      edgeLabels.set(id, label)
+      edgeLabelsByIndex.set(edge.index, label)
     }
   }
-
-  // 2. Locate nodes
-  if (data) {
-    for (const n of data.nodes) {
-      if (n.isGroup || n.shape === 'collapsedGroup') {
-        continue
-      }
-      const expectedDomId = prefixDomId(resolvedDiagramId, n.domId || n.id)
-      const el = elById.get(expectedDomId)
-      if (el) {
-        nodes.set(n.id, el)
-      } else {
-        unlocated.nodes.push({ id: n.id, reason: `missing_node_element:${expectedDomId}` })
-      }
-    }
-
-    for (const vertex of iterVertices(db.getVertices())) {
-      if (nodes.has(vertex.id) || subGraphIds.has(vertex.id)) {
-        continue
-      }
-      unlocated.nodes.push({ id: vertex.id, reason: 'hidden_by_collapsed_subgraph' })
-    }
-  } else {
-    for (const vertex of iterVertices(db.getVertices())) {
-      if (subGraphIds.has(vertex.id)) {
-        continue
-      }
-      const expectedDomId = prefixDomId(resolvedDiagramId, vertex.domId)
-      const el = elById.get(expectedDomId)
-      if (el) {
-        nodes.set(vertex.id, el)
-      } else {
-        unlocated.nodes.push({ id: vertex.id, reason: `missing_node_element:${expectedDomId}` })
-      }
-    }
-  }
-
-  // 3. Locate edges (by id and 0-based source index) and edge labels
-  const rawEdges = db.getEdges()
-  const layoutEdgeIds = data ? new Set(data.edges.map((e) => e.id)) : null
-
-  for (let i = 0; i < rawEdges.length; i++) {
-    const raw = rawEdges[i]
-    const edgeId = raw.id ?? `L_${raw.start}_${raw.end}_${i}`
-    const pathEl =
-      edgePathByDataId.get(edgeId) ?? elById.get(prefixDomId(resolvedDiagramId, edgeId))
-    if (pathEl) {
-      edges.set(edgeId, pathEl)
-      edgesByIndex.set(i, pathEl)
-    } else {
-      const reason =
-        layoutEdgeIds && !layoutEdgeIds.has(edgeId)
-          ? 'dropped_by_collapsed_subgraph'
-          : `missing_edge_element:${edgeId}`
-      unlocated.edges.push({ id: edgeId, index: i, reason })
-    }
-
-    const labelEl = edgeLabelByDataId.get(edgeId)
-    if (labelEl) {
-      edgeLabels.set(edgeId, labelEl)
-      edgeLabelsByIndex.set(i, labelEl)
-    }
-  }
-
   return {
     diagramId: resolvedDiagramId,
     nodes,

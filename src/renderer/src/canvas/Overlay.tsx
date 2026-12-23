@@ -70,6 +70,7 @@ import {
   type QuickAddSide,
   type QuickAddSvgRect
 } from './quickAdd'
+import { QuickAddArrow } from './shapes'
 import {
   editableHtmlToLabel,
   hasUnsupportedHtmlTags,
@@ -204,6 +205,7 @@ interface ResizeDragState {
     pathEl: Element
     origPathD: string
     origPathTransform: string
+    markers: EdgeMarker[]
     labelEl: Element | null
     origLabelTransform: string
     other: { x: number; y: number; hw: number; hh: number }
@@ -238,9 +240,89 @@ interface DragMoveState {
     pathEl: Element
     origPathD: string
     origPathTransform: string
+    markers: EdgeMarker[]
     labelEl: Element | null
     origLabelTransform: string
   }>
+}
+
+interface EdgeMarker {
+  el: Element
+  originalTransform: string
+  endpoint: 'start' | 'end'
+  x: number
+  y: number
+  angle: number
+}
+
+function edgeMarkers(path: Element): EdgeMarker[] {
+  const geometry = path as Partial<SVGGeometryElement>
+  if (
+    typeof geometry.getTotalLength !== 'function' ||
+    typeof geometry.getPointAtLength !== 'function'
+  ) {
+    return []
+  }
+  try {
+    const length = geometry.getTotalLength()
+    const start = geometry.getPointAtLength(0)
+    const end = geometry.getPointAtLength(length)
+    const startNext = geometry.getPointAtLength(Math.min(1, length))
+    const endPrev = geometry.getPointAtLength(Math.max(0, length - 1))
+    const ends = {
+      start: {
+        x: start.x,
+        y: start.y,
+        angle: Math.atan2(startNext.y - start.y, startNext.x - start.x)
+      },
+      end: { x: end.x, y: end.y, angle: Math.atan2(end.y - endPrev.y, end.x - endPrev.x) }
+    }
+    return Array.from(path.parentElement?.querySelectorAll(':scope > path.marker') ?? []).map(
+      (el) => {
+        const box = (el as SVGGraphicsElement).getBBox()
+        const cx = box.x + box.width / 2
+        const cy = box.y + box.height / 2
+        const endpoint =
+          Math.hypot(cx - start.x, cy - start.y) < Math.hypot(cx - end.x, cy - end.y)
+            ? 'start'
+            : 'end'
+        const point = ends[endpoint]
+        return {
+          el,
+          originalTransform: el.getAttribute('transform') ?? '',
+          endpoint,
+          x: point.x,
+          y: point.y,
+          angle: point.angle
+        }
+      }
+    )
+  } catch {
+    return []
+  }
+}
+
+function moveEdgeMarkers(
+  markers: EdgeMarker[],
+  from: { x: number; y: number },
+  to: { x: number; y: number }
+): void {
+  const angle = Math.atan2(to.y - from.y, to.x - from.x)
+  for (const marker of markers) {
+    const point = marker.endpoint === 'start' ? from : to
+    const degrees = ((angle - marker.angle) * 180) / Math.PI
+    marker.el.setAttribute(
+      'transform',
+      `translate(${point.x} ${point.y}) rotate(${degrees}) translate(${-marker.x} ${-marker.y}) ${marker.originalTransform}`.trim()
+    )
+  }
+}
+
+function restoreEdgeMarkers(markers: EdgeMarker[]): void {
+  for (const marker of markers) {
+    if (marker.originalTransform) marker.el.setAttribute('transform', marker.originalTransform)
+    else marker.el.removeAttribute('transform')
+  }
 }
 
 type HandleSide = QuickAddSide
@@ -480,6 +562,30 @@ const CIRCLE_SHAPES = new Set([
 const MIN_NODE_W = 48
 const MIN_NODE_H = 28
 
+function svgOffset(svg: SVGSVGElement | null): { x: number; y: number } {
+  return {
+    x: Number(svg?.getAttribute('data-studio-offset-x') ?? 0),
+    y: Number(svg?.getAttribute('data-studio-offset-y') ?? 0)
+  }
+}
+
+function moveEdgeLabel(label: Element, x: number, y: number, originalTransform: string): void {
+  const graphics = label as Partial<SVGGraphicsElement>
+  if (typeof graphics.getBBox === 'function') {
+    try {
+      const box = graphics.getBBox()
+      label.setAttribute(
+        'transform',
+        `translate(${x - box.x - box.width / 2}, ${y - box.y - box.height / 2}) ${originalTransform}`.trim()
+      )
+      return
+    } catch {
+      // Headless SVG implementations may not provide geometry.
+    }
+  }
+  label.setAttribute('transform', `translate(${x}, ${y})`)
+}
+
 /**
  * Smallest size (root-SVG units) the label still fits: its current text box plus padding (diamonds
  * need room for the corners), never below a floor. The renderer clamps again, so this only bounds
@@ -488,7 +594,7 @@ const MIN_NODE_H = 28
 function minNodeSize(nodeEl: Element, shape: string): { w: number; h: number } {
   let labelW = 0
   let labelH = 0
-  const label = nodeEl.querySelector('.label') as Partial<SVGGraphicsElement> | null
+  const label = nodeEl.querySelector('.label, text') as Partial<SVGGraphicsElement> | null
   if (label && typeof label.getBBox === 'function') {
     try {
       const bb = label.getBBox()
@@ -498,7 +604,7 @@ function minNodeSize(nodeEl: Element, shape: string): { w: number; h: number } {
       // getBBox is unavailable in headless environments; use the floors.
     }
   }
-  const text = nodeEl.querySelector('.label')?.textContent?.trim() ?? ''
+  const text = label?.textContent?.trim() ?? ''
   const longest = text.split(/\s+/).reduce((m, w) => Math.max(m, w.length), 0)
   // One line: the widest word's share of the text box; wrapped: the floor.
   const wordW = labelH > 0 && labelH < 28 && text.length > 0 ? (labelW * longest) / text.length : 0
@@ -514,38 +620,6 @@ const RESIZE_EDGES: readonly ResizeHandle[] = ['t', 'r', 'b', 'l']
 
 /** Minimum clear space between a new node and existing ones (SVG units). */
 const COLLISION_MARGIN = 16
-
-function QuickAddArrow({ side }: { side: QuickAddSide }): React.JSX.Element {
-  let d: string
-  switch (side) {
-    case 'top':
-      d = 'M6 9.5V2.5M3 5.5L6 2.5L9 5.5'
-      break
-    case 'right':
-      d = 'M2.5 6H9.5M6.5 3L9.5 6L6.5 9'
-      break
-    case 'bottom':
-      d = 'M6 2.5V9.5M3 6.5L6 9.5L9 6.5'
-      break
-    case 'left':
-      d = 'M9.5 6H2.5M5.5 3L2.5 6L5.5 9'
-      break
-  }
-  return (
-    <svg
-      className="canvas-quick-add-arrow"
-      viewBox="0 0 12 12"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={d} />
-    </svg>
-  )
-}
 
 /** Side that follows the diagram flow; its quick-add keeps the "Add node after" label. */
 function flowSide(direction: string | undefined): HandleSide {
@@ -1227,7 +1301,10 @@ export function Overlay({
         } else if (cs.lineHeight && cs.lineHeight !== 'normal') {
           baseLineHeight = { kind: 'raw', value: cs.lineHeight }
         }
-        if (cs.color && cs.color !== 'rgba(0, 0, 0, 0)') color = cs.color
+        const textColor = textEl instanceof SVGElement ? cs.fill : cs.color
+        if (textColor && textColor !== 'none' && textColor !== 'rgba(0, 0, 0, 0)') {
+          color = textColor
+        }
       }
 
       const baseFontSizeSvg = fontSizePxAtOpen / scale
@@ -1710,6 +1787,7 @@ export function Overlay({
         if (edge.origPathD) edge.pathEl.setAttribute('d', edge.origPathD)
         if (edge.origPathTransform) edge.pathEl.setAttribute('transform', edge.origPathTransform)
         else edge.pathEl.removeAttribute('transform')
+        restoreEdgeMarkers(edge.markers)
         if (edge.labelEl) {
           if (edge.origLabelTransform)
             edge.labelEl.setAttribute('transform', edge.origLabelTransform)
@@ -1729,7 +1807,12 @@ export function Overlay({
       const svgDx = st.invMatrix.a * screenDx + st.invMatrix.c * screenDy
       const svgDy = st.invMatrix.b * screenDx + st.invMatrix.d * screenDy
       // Snap by the anchor's offset so the group keeps its relative layout.
-      const { dx, dy } = snapGroupDelta(st.startSvgPos, { dx: svgDx, dy: svgDy }, !e.altKey)
+      const offset = svgOffset(svgRoot)
+      const { dx, dy } = snapGroupDelta(
+        { x: st.startSvgPos.x - offset.x, y: st.startSvgPos.y - offset.y },
+        { dx: svgDx, dy: svgDy },
+        !e.altKey
+      )
       st.delta = { dx, dy }
       st.targetSvgPos = { x: st.startSvgPos.x + dx, y: st.startSvgPos.y + dy }
 
@@ -1745,6 +1828,9 @@ export function Overlay({
       for (const edge of st.incidentEdges) {
         if (st.movedIds.has(edge.fromId) && st.movedIds.has(edge.toId)) {
           edge.pathEl.setAttribute('transform', `${shift} ${edge.origPathTransform}`.trim())
+          for (const marker of edge.markers) {
+            marker.el.setAttribute('transform', `${shift} ${marker.originalTransform}`.trim())
+          }
           edge.labelEl?.setAttribute('transform', `${shift} ${edge.origLabelTransform}`.trim())
           continue
         }
@@ -1755,11 +1841,9 @@ export function Overlay({
         const c0 = intersectBoxBoundary(pFrom.x, pFrom.y, szFrom.hw, szFrom.hh, pTo.x, pTo.y)
         const c1 = intersectBoxBoundary(pTo.x, pTo.y, szTo.hw, szTo.hh, pFrom.x, pFrom.y)
         edge.pathEl.setAttribute('d', `M ${c0.x} ${c0.y} L ${c1.x} ${c1.y}`)
+        moveEdgeMarkers(edge.markers, c0, c1)
         if (edge.labelEl) {
-          edge.labelEl.setAttribute(
-            'transform',
-            `translate(${(c0.x + c1.x) / 2}, ${(c0.y + c1.y) / 2})`
-          )
+          moveEdgeLabel(edge.labelEl, (c0.x + c1.x) / 2, (c0.y + c1.y) / 2, edge.origLabelTransform)
         }
       }
 
@@ -1785,7 +1869,11 @@ export function Overlay({
 
       if (st.single) {
         updateSelection({ nodes: [st.nodeId], edges: [] })
-        onCommitNodeDrag?.(st.nodeId, st.targetSvgPos)
+        const offset = svgOffset(svgRoot)
+        onCommitNodeDrag?.(st.nodeId, {
+          x: st.targetSvgPos.x - offset.x,
+          y: st.targetSvgPos.y - offset.y
+        })
         return
       }
       // Auto: the host seeds Manual from the RENDERED positions, so drop the live preview first
@@ -1797,7 +1885,12 @@ export function Overlay({
       } else if (onCommitNodeDrag) {
         for (const id of st.moveIds) {
           const c = st.svgNodeCenters.get(id)
-          if (c) onCommitNodeDrag(id, { x: c.x + st.delta.dx, y: c.y + st.delta.dy })
+          const offset = svgOffset(svgRoot)
+          if (c)
+            onCommitNodeDrag(id, {
+              x: c.x + st.delta.dx - offset.x,
+              y: c.y + st.delta.dy - offset.y
+            })
         }
       }
     }
@@ -1808,14 +1901,14 @@ export function Overlay({
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
     }
-  }, [draggingNodeId, layoutMode, onCommitNodeDrag, onCommitNodesMove, updateSelection])
+  }, [draggingNodeId, layoutMode, onCommitNodeDrag, onCommitNodesMove, svgRoot, updateSelection])
 
   // Live resize of the selected node (no re-render per frame; the commit re-renders once)
   useEffect(() => {
     if (!resizingId) return
 
     const unwrap = (st: ResizeDragState): void => {
-      while (st.wrap.firstChild) st.nodeEl.appendChild(st.wrap.firstChild)
+      while (st.wrap.firstChild) st.nodeEl.insertBefore(st.wrap.firstChild, st.wrap)
       st.wrap.remove()
       if (st.origTransform) st.nodeEl.setAttribute('transform', st.origTransform)
       else st.nodeEl.removeAttribute('transform')
@@ -1823,6 +1916,7 @@ export function Overlay({
         if (edge.origPathD) edge.pathEl.setAttribute('d', edge.origPathD)
         if (edge.origPathTransform) edge.pathEl.setAttribute('transform', edge.origPathTransform)
         else edge.pathEl.removeAttribute('transform')
+        restoreEdgeMarkers(edge.markers)
         if (edge.labelEl) {
           if (edge.origLabelTransform)
             edge.labelEl.setAttribute('transform', edge.origLabelTransform)
@@ -1840,8 +1934,9 @@ export function Overlay({
       st.moved = true
       const dx = st.invMatrix.a * screenDx + st.invMatrix.c * screenDy
       const dy = st.invMatrix.b * screenDx + st.invMatrix.d * screenDy
-      const box = resizeBox(
-        st.start,
+      const offset = svgOffset(svgRoot)
+      const resized = resizeBox(
+        { ...st.start, x: st.start.x - offset.x, y: st.start.y - offset.y },
         st.handle,
         { dx, dy },
         {
@@ -1852,6 +1947,7 @@ export function Overlay({
           fromCenter: e.altKey
         }
       )
+      const box = { ...resized, x: resized.x + offset.x, y: resized.y + offset.y }
       st.current = box
       st.fromCenter = e.altKey
       st.wrap.setAttribute('transform', `scale(${box.w / st.start.w} ${box.h / st.start.h})`)
@@ -1866,11 +1962,11 @@ export function Overlay({
         const c0 = intersectBoxBoundary(from.x, from.y, from.hw, from.hh, to.x, to.y)
         const c1 = intersectBoxBoundary(to.x, to.y, to.hw, to.hh, from.x, from.y)
         edge.pathEl.setAttribute('d', `M ${c0.x} ${c0.y} L ${c1.x} ${c1.y}`)
+        moveEdgeMarkers(edge.markers, c0, c1)
         edge.pathEl.removeAttribute('transform')
-        edge.labelEl?.setAttribute(
-          'transform',
-          `translate(${(c0.x + c1.x) / 2}, ${(c0.y + c1.y) / 2})`
-        )
+        if (edge.labelEl) {
+          moveEdgeLabel(edge.labelEl, (c0.x + c1.x) / 2, (c0.y + c1.y) / 2, edge.origLabelTransform)
+        }
       }
       setResizeTick((t) => t + 1)
     }
@@ -1888,15 +1984,16 @@ export function Overlay({
         suppressNextClickRef.current = false
       }, 0)
       const round = (v: number): number => Math.round(v * 100) / 100
+      const offset = svgOffset(svgRoot)
       const next = {
-        x: round(st.current.x),
-        y: round(st.current.y),
+        x: round(st.current.x - offset.x),
+        y: round(st.current.y - offset.y),
         w: round(st.current.w),
         h: round(st.current.h)
       }
       const unchanged =
-        next.x === round(st.start.x) &&
-        next.y === round(st.start.y) &&
+        next.x === round(st.start.x - offset.x) &&
+        next.y === round(st.start.y - offset.y) &&
         next.w === round(st.start.w) &&
         next.h === round(st.start.h)
       // Auto: the host seeds Manual from the RENDERED positions, so drop the live preview first.
@@ -1928,7 +2025,7 @@ export function Overlay({
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerup', onPointerUp)
     }
-  }, [layoutMode, located, onCommitNodeResize, resizingId])
+  }, [layoutMode, located, onCommitNodeResize, resizingId, svgRoot])
 
   // Marquee selection: keep the freshest geometry/selection reachable from window listeners.
   const marqueeLatestRef = useRef({ nodeBoxes, clusterBoxes, updateSelection, selection })
@@ -2326,7 +2423,7 @@ export function Overlay({
     e.stopPropagation()
     setOpenMenu(null)
 
-    const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement
+    const rootG = svgRoot
     const ctm = typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
     const fallbackScale = panzoomTransform.scale > 0 ? panzoomTransform.scale : 1
     let invMatrix = { a: 1 / fallbackScale, b: 0, c: 0, d: 1 / fallbackScale }
@@ -2364,7 +2461,8 @@ export function Overlay({
       svgNodeSizes.set(id, { hw, hh })
       const known = manualPositions?.[id]
       if (known) {
-        svgNodeCenters.set(id, { x: known.x, y: known.y })
+        const offset = svgOffset(svgRoot)
+        svgNodeCenters.set(id, { x: known.x + offset.x, y: known.y + offset.y })
       } else {
         const tAttr = el.getAttribute('transform') ?? ''
         const m = /translate\(\s*([+-]?[\d.]+)\s*[,\s]\s*([+-]?[\d.]+)\s*\)/.exec(tAttr)
@@ -2386,6 +2484,7 @@ export function Overlay({
         pathEl,
         origPathD: pathEl.getAttribute('d') ?? '',
         origPathTransform: pathEl.getAttribute('transform') ?? '',
+        markers: edgeMarkers(pathEl),
         labelEl,
         origLabelTransform: labelEl?.getAttribute('transform') ?? ''
       })
@@ -2451,10 +2550,13 @@ export function Overlay({
         }
       }
       const known = manualPositions?.[id]
-      if (known) return { x: known.x, y: known.y, hw, hh }
+      if (known) {
+        const offset = svgOffset(svgRoot)
+        return { x: known.x + offset.x, y: known.y + offset.y, hw, hh }
+      }
       // Auto: root-SVG centre via the CTM (nodes in subgraphs sit inside translated groups, so their
       // own `transform` is not root-relative) — the same computation as `seedPositionsFromSvg`.
-      const rootG = (svgRoot?.querySelector('g') ?? svgRoot) as SVGGraphicsElement | null
+      const rootG = svgRoot
       const rootCtm = rootG && typeof rootG.getCTM === 'function' ? rootG.getCTM() : null
       const nodeCtm = typeof gfx.getCTM === 'function' ? gfx.getCTM() : null
       if (rootCtm && nodeCtm) {
@@ -2480,7 +2582,7 @@ export function Overlay({
     e.preventDefault()
     setOpenMenu(null)
 
-    const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement
+    const rootG = svgRoot
     const ctm = typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
     const fallbackScale = panzoomTransform.scale > 0 ? panzoomTransform.scale : 1
     let invMatrix = { a: 1 / fallbackScale, b: 0, c: 0, d: 1 / fallbackScale }
@@ -2497,7 +2599,7 @@ export function Overlay({
 
     const wrap = document.createElementNS('http://www.w3.org/2000/svg', 'g')
     for (const child of Array.from(nodeEl.children)) {
-      if (!child.classList.contains('label')) wrap.appendChild(child)
+      if (!child.matches('.label, text, foreignObject')) wrap.appendChild(child)
     }
     wrap
       .querySelectorAll('path,rect,polygon,ellipse,circle,line,polyline')
@@ -2520,6 +2622,7 @@ export function Overlay({
         pathEl,
         origPathD: pathEl.getAttribute('d') ?? '',
         origPathTransform: pathEl.getAttribute('transform') ?? '',
+        markers: edgeMarkers(pathEl),
         labelEl,
         origLabelTransform: labelEl?.getAttribute('transform') ?? '',
         other
@@ -2551,7 +2654,7 @@ export function Overlay({
   /** Converts viewport client coordinates to root-SVG-space (the space of manual positions). */
   const clientToSvgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     if (!svgRoot) return null
-    const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement
+    const rootG = svgRoot
     const ctm = typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
     if (!ctm) return null
     const det = ctm.a * ctm.d - ctm.b * ctm.c
@@ -2582,21 +2685,30 @@ export function Overlay({
           Math.abs(o.y - y) < o.hh + QUICK_ADD_NEW_NODE_HALF.hh + COLLISION_MARGIN
       )
     const step = 2 * MANUAL_GRID_SIZE
+    const offset = svgOffset(svgRoot)
     const perp = { x: -dir.y, y: dir.x }
     const shifts = [0, 1, -1, 2, -2, 3, -3, 4, -4]
     for (const j of shifts) {
       for (let k = 0; k < 40; k++) {
-        const x = snapToGrid(start.x + dir.x * step * k + perp.x * step * 4 * j)
-        const y = snapToGrid(start.y + dir.y * step * k + perp.y * step * 4 * j)
+        const x =
+          snapToGrid(start.x - offset.x + dir.x * step * k + perp.x * step * 4 * j) + offset.x
+        const y =
+          snapToGrid(start.y - offset.y + dir.y * step * k + perp.y * step * 4 * j) + offset.y
         if (free(x, y)) return { x, y }
       }
     }
-    return { x: snapToGrid(start.x), y: snapToGrid(start.y) }
+    return {
+      x: snapToGrid(start.x - offset.x) + offset.x,
+      y: snapToGrid(start.y - offset.y) + offset.y
+    }
   }
 
   /** Effect that stores `pos` for `newId` in the same transaction as the node insertion. */
   const positionEffect = (newId: string, pos: { x: number; y: number }): StateEffect<unknown>[] => [
-    setPositionsEffect.of({ ...clonePositions(manualPositions ?? {}), [newId]: pos })
+    setPositionsEffect.of({
+      ...clonePositions(manualPositions ?? {}),
+      [newId]: { x: pos.x - svgOffset(svgRoot).x, y: pos.y - svgOffset(svgRoot).y }
+    })
   ]
 
   const quickAddInteractive = Boolean(
@@ -2653,6 +2765,25 @@ export function Overlay({
     return obstacles
   }, [located, nodeSvgGeometry])
 
+  const quickAddTarget = useCallback(
+    (node: QuickAddSvgRect, side: HandleSide, obstacles: QuickAddSvgRect[]) => {
+      const offset = svgOffset(svgRoot)
+      const toStored = (rect: QuickAddSvgRect): QuickAddSvgRect => ({
+        ...rect,
+        x: rect.x - offset.x,
+        y: rect.y - offset.y
+      })
+      const target = computeQuickAddSvgTarget(
+        toStored(node),
+        side,
+        obstacles.map(toStored),
+        QUICK_ADD_NEW_NODE_HALF
+      )
+      return { x: target.x + offset.x, y: target.y + offset.y }
+    },
+    [svgRoot]
+  )
+
   // Ghost node + connector arrow preview when a quick-add handle is hovered or focused
   const quickAddGhost = useMemo<QuickAddGhostGeometry | null>(() => {
     if (!quickAddInteractive || !singleNodeId || !singleNodeBox || !quickAddHoverSide) return null
@@ -2660,18 +2791,13 @@ export function Overlay({
     let ghostBox: QuickAddBox | null = null
     if (svgRoot && containerEl) {
       const geo = nodeSvgGeometry(singleNodeId)
-      const rootG = (svgRoot.querySelector('g') ?? svgRoot) as SVGGraphicsElement | null
+      const rootG = svgRoot
       const ctm = rootG && typeof rootG.getScreenCTM === 'function' ? rootG.getScreenCTM() : null
       if (geo && ctm) {
         const det = ctm.a * ctm.d - ctm.b * ctm.c
         if (Math.abs(det) > 1e-6) {
           const obstacles = collectSvgObstacles()
-          const targetSvg = computeQuickAddSvgTarget(
-            geo,
-            quickAddHoverSide,
-            obstacles,
-            QUICK_ADD_NEW_NODE_HALF
-          )
+          const targetSvg = quickAddTarget(geo, quickAddHoverSide, obstacles)
           const rect = containerEl.getBoundingClientRect()
           const project = (sx: number, sy: number): { x: number; y: number } => ({
             x: ctm.a * sx + ctm.c * sy + ctm.e - rect.left + containerEl.scrollLeft,
@@ -2719,6 +2845,7 @@ export function Overlay({
     panzoomTransform.scale,
     quickAddHoverSide,
     quickAddInteractive,
+    quickAddTarget,
     singleNodeBox,
     singleNodeId,
     svgRoot
@@ -2739,9 +2866,7 @@ export function Overlay({
 
     if (layoutMode === 'manual' && editorView) {
       const geo = nodeSvgGeometry(nodeId)
-      const target = geo
-        ? computeQuickAddSvgTarget(geo, side, collectSvgObstacles(), QUICK_ADD_NEW_NODE_HALF)
-        : null
+      const target = geo ? quickAddTarget(geo, side, collectSvgObstacles()) : null
       void executeOp(
         ops.addNode,
         { after: nodeId },
@@ -2759,10 +2884,7 @@ export function Overlay({
     if (needsAutoSwitch && editorView) {
       const seeded = seedManualPositions?.() ?? null
       const geo = nodeSvgGeometry(nodeId)
-      const target =
-        seeded && geo
-          ? computeQuickAddSvgTarget(geo, side, collectSvgObstacles(), QUICK_ADD_NEW_NODE_HALF)
-          : null
+      const target = seeded && geo ? quickAddTarget(geo, side, collectSvgObstacles()) : null
       const beforePos = clonePositions(
         editorView.state.field(positionsField, false) ?? manualPositions ?? {}
       )

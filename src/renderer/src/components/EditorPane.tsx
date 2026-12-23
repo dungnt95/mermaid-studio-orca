@@ -1,13 +1,15 @@
 import { defaultKeymap, history, historyKeymap, redoDepth, undoDepth } from '@codemirror/commands'
 import { bracketMatching, syntaxHighlighting } from '@codemirror/language'
-import { linter, lintGutter, lintKeymap } from '@codemirror/lint'
+import { forceLinting, linter, lintGutter, lintKeymap } from '@codemirror/lint'
 import type { Diagnostic } from '@codemirror/lint'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import {
   Compartment,
   EditorSelection,
   EditorState,
+  Text,
   Transaction,
+  type ChangeSet,
   type Extension
 } from '@codemirror/state'
 import {
@@ -17,10 +19,11 @@ import {
   keymap,
   lineNumbers
 } from '@codemirror/view'
-import mermaid from 'mermaid'
 import { useEffect, useImperativeHandle, useRef } from 'react'
+import { wrapDataDocument } from '../../../core/dataDoc'
 import { mermaidHighlightStyle, mermaidLanguage } from '../../../core/highlight'
-import { mermaidErrorToDiagnostics } from '../../../core/lint'
+import { mermaidErrorToDiagnostics, mermaidWarningsToDiagnostics } from '../../../core/lint'
+import { prepareMermaid } from '../../../core/mermaidPrepare'
 import { canvasHighlightExtension, dispatchCanvasHighlight } from '../canvas'
 import type { PositionMap } from '../layout'
 import type { LintErrorSummary } from '../types'
@@ -49,10 +52,11 @@ export interface EditorPaneHandle {
 interface EditorPaneProps {
   /** Initial document; later changes arrive through `applyExternal`. */
   text: string
+  dataKind?: 'json' | 'yaml'
   readOnly: boolean
   appearance: EffectiveAppearance
   initialPositions?: PositionMap
-  onChange: (nextText: string, external: boolean) => void
+  onChange: (nextText: string, external: boolean, changes: ChangeSet) => void
   onLintChange: (error: LintErrorSummary | null) => void
   onCursorChange: (line: number, column: number, offset: number, fromCanvasOp: boolean) => void
   onPositionsChange?: (positions: PositionMap, fromSidecar: boolean) => void
@@ -63,6 +67,7 @@ interface EditorPaneProps {
 
 export function EditorPane({
   text,
+  dataKind,
   readOnly,
   appearance,
   initialPositions,
@@ -78,6 +83,8 @@ export function EditorPane({
   const viewRef = useRef<EditorView | null>(null)
   const themeCompartmentRef = useRef<Compartment>(new Compartment())
   const readOnlyCompartmentRef = useRef<Compartment>(new Compartment())
+  const languageCompartmentRef = useRef<Compartment>(new Compartment())
+  const dataKindRef = useRef(dataKind)
   const appearanceRef = useRef<EffectiveAppearance>(appearance)
   const readOnlyRef = useRef(readOnly)
   const onChangeRef = useRef(onChange)
@@ -154,27 +161,40 @@ export function EditorPane({
 
     const mermaidLinter = linter(
       async (view): Promise<Diagnostic[]> => {
-        const source = view.state.doc.toString()
-        if (!source.trim()) {
+        const doc = view.state.doc
+        const raw = doc.toString()
+        const kind = dataKindRef.current
+        if (!kind && !raw.trim()) {
           onLintRef.current(null)
           return []
         }
+        const wrapped = kind ? wrapDataDocument(raw, kind) : null
+        const source = wrapped?.mermaidSource ?? raw
         try {
-          await mermaid.parse(source)
-          onLintRef.current(null)
-          return []
+          const result = await prepareMermaid(source)
+          if (view.state.doc === doc && dataKindRef.current === kind) onLintRef.current(null)
+          return mermaidWarningsToDiagnostics(result.warnings, doc, wrapped?.charOffset)
         } catch (err) {
-          const diags = mermaidErrorToDiagnostics(err, view.state.doc)
-          if (diags.length > 0) {
+          const sourceDoc = wrapped ? Text.of(source.split('\n')) : doc
+          const diags = mermaidErrorToDiagnostics(err, sourceDoc).map((diag) => ({
+            ...diag,
+            from: Math.max(0, Math.min(doc.length, diag.from - (wrapped?.charOffset ?? 0))),
+            to: Math.max(0, Math.min(doc.length, diag.to - (wrapped?.charOffset ?? 0)))
+          }))
+          if (view.state.doc === doc && dataKindRef.current === kind) {
             const first = diags[0]
-            const lineObj = view.state.doc.lineAt(first.from)
-            onLintRef.current({
-              message: first.message,
-              from: first.from,
-              to: first.to,
-              line: lineObj.number,
-              column: first.from - lineObj.from + 1
-            })
+            if (first) {
+              const lineObj = doc.lineAt(first.from)
+              onLintRef.current({
+                message: first.message,
+                from: first.from,
+                to: first.to,
+                line: lineObj.number,
+                column: first.from - lineObj.from + 1
+              })
+            } else {
+              onLintRef.current(null)
+            }
           }
           return diags
         }
@@ -192,7 +212,7 @@ export function EditorPane({
         bracketMatching(),
         highlightSelectionMatches(),
         search({ top: true }),
-        mermaidLanguage(),
+        languageCompartmentRef.current.of(mermaidLanguage(dataKindRef.current)),
         syntaxHighlighting(mermaidHighlightStyle),
         lintGutter(),
         mermaidLinter,
@@ -206,7 +226,7 @@ export function EditorPane({
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const external = update.transactions.some((tr) => tr.isUserEvent('external'))
-            onChangeRef.current(update.state.doc.toString(), external)
+            onChangeRef.current(update.state.doc.toString(), external, update.changes)
           }
           const prevPos = update.startState.field(positionsField, false)
           const nextPos = update.state.field(positionsField, false)
@@ -226,7 +246,12 @@ export function EditorPane({
             const pos = update.state.selection.main.head
             const line = update.state.doc.lineAt(pos)
             const fromCanvasOp = update.transactions.some((tr) => tr.isUserEvent('canvas.op'))
-            onCursorRef.current(line.number, pos - line.from + 1, pos, fromCanvasOp)
+            onCursorRef.current(
+              line.number,
+              pos - line.from + 1,
+              update.state.selection.main.from,
+              fromCanvasOp
+            )
           }
         })
       ]
@@ -260,6 +285,18 @@ export function EditorPane({
       )
     })
   }, [appearance])
+
+  useEffect(() => {
+    if (dataKindRef.current === dataKind) return
+    dataKindRef.current = dataKind
+    const view = viewRef.current
+    if (view) {
+      view.dispatch({
+        effects: languageCompartmentRef.current.reconfigure(mermaidLanguage(dataKind))
+      })
+      forceLinting(view)
+    }
+  }, [dataKind])
 
   useEffect(() => {
     readOnlyRef.current = readOnly

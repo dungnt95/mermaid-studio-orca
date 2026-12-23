@@ -56,7 +56,7 @@ const PRESETS: readonly { key: string; label: string; palette: Palette }[] = [
   {
     key: 'default',
     label: 'Default',
-    palette: { fill: '#ececff', border: '#9370db', text: '#333333', line: '#333333', bg: '#ffffff' }
+    palette: { fill: '#f0f1fe', border: '#6a6fdc', text: '#1f2240', line: '#1f2240', bg: '#ffffff' }
   },
   {
     key: 'neutral',
@@ -66,7 +66,7 @@ const PRESETS: readonly { key: string; label: string; palette: Palette }[] = [
   {
     key: 'dark',
     label: 'Dark',
-    palette: { fill: '#1f2020', border: '#cccccc', text: '#cccccc', line: '#f0f0f0', bg: '#333333' }
+    palette: { fill: '#30335b', border: '#999de8', text: '#eeeeff', line: '#eeeeff', bg: '#13141f' }
   },
   {
     key: 'forest',
@@ -77,6 +77,46 @@ const PRESETS: readonly { key: string; label: string; palette: Palette }[] = [
     key: 'base',
     label: 'Base',
     palette: { fill: '#fff4dd', border: '#c9a54d', text: '#333333', line: '#333333', bg: '#ffffff' }
+  },
+  {
+    key: 'classic',
+    label: 'Classic',
+    palette: { fill: '#ececff', border: '#c7c7f1', text: '#131300', line: '#333333', bg: '#ffffff' }
+  },
+  {
+    key: 'classic-dark',
+    label: 'Classic dark',
+    palette: { fill: '#1f2020', border: '#cccccc', text: '#e0dfdf', line: '#d3d3d3', bg: '#333333' }
+  },
+  {
+    key: 'neo',
+    label: 'Neo',
+    palette: { fill: '#cccccc', border: '#b3b3b3', text: '#333333', line: '#000000', bg: '#ffffff' }
+  },
+  {
+    key: 'neo-dark',
+    label: 'Neo dark',
+    palette: { fill: '#1f2020', border: '#cccccc', text: '#e0dfdf', line: '#cccccc', bg: '#333333' }
+  },
+  {
+    key: 'redux',
+    label: 'Redux',
+    palette: { fill: '#cccccc', border: '#28253d', text: '#28253d', line: '#000000', bg: '#ffffff' }
+  },
+  {
+    key: 'redux-dark',
+    label: 'Redux dark',
+    palette: { fill: '#333333', border: '#dddddd', text: '#eeeeee', line: '#eeeeee', bg: '#1b1b1b' }
+  },
+  {
+    key: 'redux-color',
+    label: 'Redux color',
+    palette: { fill: '#ececff', border: '#6a6fdc', text: '#28253d', line: '#28253d', bg: '#ffffff' }
+  },
+  {
+    key: 'redux-dark-color',
+    label: 'Redux dark color',
+    palette: { fill: '#30335b', border: '#999de8', text: '#eeeeff', line: '#eeeeff', bg: '#13141f' }
   }
 ]
 

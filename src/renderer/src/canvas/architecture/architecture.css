@@ -1,0 +1,112 @@
+.architecture-palette {
+  position: absolute;
+  top: 52px;
+  left: 10px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border: var(--tb-border, 1px solid var(--border-strong));
+  border-radius: 8px;
+  background: var(--tb-bg, var(--bg-surface));
+  box-shadow: var(--tb-shadow);
+  pointer-events: auto;
+}
+.architecture-palette button,
+.architecture-toolbar button,
+.architecture-toolbar select {
+  border: 0;
+  border-radius: 5px;
+  background: var(--tb-pill, var(--bg-surface));
+  color: var(--text-primary);
+  padding: 5px 8px;
+  cursor: pointer;
+  font: inherit;
+}
+.architecture-palette button:hover,
+.architecture-toolbar button:hover {
+  background: var(--tb-hover, var(--bg-hover));
+}
+.architecture-overlay {
+  container-type: inline-size;
+}
+/* Keep the layout picker above the selection toolbar and the toolbar's icon picker above ports. */
+.architecture-overlay .canvas-mode-bar {
+  z-index: 19;
+}
+.architecture-toolbar-anchor {
+  position: absolute;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  left: 0;
+  z-index: 18;
+  pointer-events: auto;
+}
+.architecture-toolbar {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border: var(--tb-border, 1px solid var(--border-strong));
+  border-radius: 8px;
+  background: var(--tb-bg, var(--bg-surface));
+  color: var(--text-primary);
+  box-shadow: var(--tb-shadow);
+  white-space: nowrap;
+  font: 12px var(--font-ui);
+}
+.architecture-toolbar select {
+  max-width: 140px;
+  text-overflow: ellipsis;
+}
+.architecture-toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.architecture-port {
+  z-index: 17;
+}
+.architecture-ghost {
+  pointer-events: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  opacity: 0.65;
+}
+.architecture-ghost rect {
+  fill: var(--bg-canvas, var(--bg-surface));
+  fill-opacity: 0.7;
+}
+.architecture-target-port {
+  position: absolute;
+  z-index: 13;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  background: var(--bg-canvas, var(--bg-surface));
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.architecture-inline {
+  position: absolute;
+  z-index: 16;
+  pointer-events: auto;
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  padding: 4px;
+  color: var(--text-primary);
+  background: var(--bg-canvas, var(--bg-surface));
+  font: 14px var(--font-ui);
+}
+.architecture-drop-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: auto;
+}

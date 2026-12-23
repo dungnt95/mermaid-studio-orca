@@ -47,7 +47,9 @@ const browser = await chromium.launch()
 try {
   for (const [page_, fileKind] of [
     ['mmd.html', 'mermaid'],
-    ['md.html', 'markdown']
+    ['md.html', 'markdown'],
+    ['json.html', 'json'],
+    ['yaml.html', 'yaml']
   ]) {
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 } })
     const errors = []
@@ -55,7 +57,7 @@ try {
     page.on('pageerror', (e) => errors.push(String(e)))
     await page.goto(`${base}/${page_}`)
 
-    const svg = page.locator('svg').filter({ hasText: /\S/ }).first()
+    const svg = page.locator('.preview-svg-host > svg[data-mermaid-version="13.0.0"]')
     try {
       await svg.waitFor({ state: 'attached', timeout: 30000 })
       check(true, `${page_}: diagram svg rendered`)
@@ -104,7 +106,7 @@ async function open(page_, { initial, dark } = {}) {
   page.on('pageerror', (e) => page.errors.push(String(e)))
   if (initial) await page.addInitScript((t) => { window.__studioDevInitial = t }, initial)
   await page.goto(`${base}/${page_}`)
-  await page.locator('svg').filter({ hasText: /\S/ }).first().waitFor({ state: 'attached', timeout: 30000 })
+  await page.locator('.preview-svg-host > svg[data-mermaid-version="13.0.0"]').waitFor({ state: 'attached', timeout: 10000 })
   await page.waitForFunction(() => typeof window.__studioDev?.flush === 'function')
   return page
 }
@@ -217,6 +219,43 @@ try {
     return page
   })
 
+  for (const [kind, initial, selector] of [
+    ['state', 'stateDiagram-v2\n  Start --> Done\n', '[data-state-id="Done"]'],
+    ['sequence', 'sequenceDiagram\n  Alice->>Bob: Hello\n', '[data-testid="seq-participant-top-Alice"]'],
+    ['mindmap', 'mindmap\n  root\n    Child\n', '[aria-label="Node Child"]']
+  ]) {
+    await scenario(kind, async () => {
+      const page = await open('mmd.html', { initial })
+      await page.getByRole('button', { name: 'Enter edit mode' }).click({ timeout: 4000 })
+      await page.locator(selector).dblclick({ timeout: 4000 })
+      const input = page.locator('.canvas-inline-content')
+      await input.fill('Revised', { timeout: 4000 })
+      await input.press('Enter')
+      check(await previewHas(page, 'Revised', 4000), `${kind}: inline label visible in v13 SVG`)
+      await flush(page)
+      check((await fileText(page)).includes('Revised'), `${kind}: rename saved to source`)
+      await page.screenshot({ path: join(outDir, `${kind}-rename.png`) })
+      return page
+    })
+  }
+
+  await scenario('architecture', async () => {
+    const initial = 'architecture-beta\n  service a(server)[API]\n  service b(database)[Store]\n  a:R --> L:b\n'
+    const page = await open('mmd.html', { initial })
+    check(await previewHas(page, 'Store', 4000), 'architecture: services rendered')
+    await page.getByRole('button', { name: 'Enter edit mode' }).click({ timeout: 4000 })
+    check(await page.getByTestId('layout-picker-trigger').innerText() === 'Compass', 'architecture: Compass is the default')
+    check((await fileText(page)) === initial, 'architecture: entering edit mode does not change source')
+    return page
+  })
+ 
+  await scenario('math', async () => {
+    const page = await open('mmd.html', { initial: 'flowchart LR\n  A["$$x^2$$"] --> B[Result]\n' })
+    const formula = page.locator('.preview-svg-host g.node[data-id="A"]')
+    check(await formula.locator('path').count() > 0 && !(await formula.textContent()).includes('$$'), 'math: formula typeset as static paths')
+    return page
+  })
+
   // 5 manual layout persistence
   await scenario('manual', async () => {
     const page = await open('mmd.html', { initial: BASE })
@@ -271,9 +310,10 @@ try {
     let r = await page.evaluate(() => {
       const s = window.__studioDev.saved[0]
       const d = typeof s.data === 'string' ? s.data : new TextDecoder().decode(s.data)
-      return { mime: s.mimeType, head: d.slice(0, 6), n: window.__studioDev.saved.length }
+      return { mime: s.mimeType, head: d.slice(0, 6), n: window.__studioDev.saved.length, external: d.includes('var(--') }
     })
     check(r.n === 1 && r.mime === 'image/svg+xml' && /^(<svg|<\?xml)/.test(r.head), `export: svg saved (${r.mime}, ${r.head})`)
+    check(!r.external, 'export: SVG colours do not depend on CSS variables')
     await page.getByTestId('export-menu').click()
     await page.getByTestId('export-png').click()
     await page.waitForFunction(() => window.__studioDev.saved.length >= 2, null, { timeout: 30000 })

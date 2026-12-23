@@ -4,9 +4,9 @@ import {
   MAX_ENGINE_SNAPSHOTS,
   minimalChange,
   pushEngineSnapshots,
-  withFrontmatterLayout,
   type EngineSnapshot
 } from './engineLayout'
+import { withFrontmatterLayout } from '../components/frontmatter'
 
 describe('withFrontmatterLayout', () => {
   const doc = (engine: string): string =>
@@ -15,6 +15,9 @@ describe('withFrontmatterLayout', () => {
   it('rewrites an existing config.layout value', () => {
     expect(withFrontmatterLayout(doc('dagre'), 'elk')).toBe(doc('elk'))
     expect(withFrontmatterLayout(doc('elk'), 'dagre')).toBe(doc('dagre'))
+    expect(withFrontmatterLayout(doc('layered'), 'elk')).toBe(doc('elk'))
+    expect(withFrontmatterLayout(doc('compass'), 'dagre')).toBe(doc('dagre'))
+    expect(withFrontmatterLayout(doc('elk'), 'compass')).toBe(doc('compass'))
   })
 
   it('leaves texts without a frontmatter layout untouched', () => {
@@ -23,6 +26,11 @@ describe('withFrontmatterLayout', () => {
     expect(withFrontmatterLayout(doc('elk'), 'elk')).toBe(doc('elk'))
   })
 
+  it('changes only config.layout, not a nested layout earlier in the file', () => {
+    const text =
+      "---\r\nconfig:\r\n  flowchart:\r\n    layout: elk\r\n  layout: 'compass' # keep\r\n---\r\narchitecture\r\n"
+    expect(withFrontmatterLayout(text, 'elk')).toBe(text.replace("'compass'", "'elk'"))
+  })
   it('preserves CRLF line endings', () => {
     const crlf = doc('dagre').replace(/\n/g, '\r\n')
     expect(withFrontmatterLayout(crlf, 'elk')).toBe(doc('elk').replace(/\n/g, '\r\n'))

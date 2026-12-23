@@ -16,5 +16,7 @@ export function resolveDiagramTheme(
 export function resolveCanvasSurface(
   effectiveDiagramTheme: EffectiveDiagramTheme
 ): EffectiveAppearance {
-  return effectiveDiagramTheme === 'dark' ? 'dark' : 'light'
+  return effectiveDiagramTheme === 'dark' || effectiveDiagramTheme.includes('-dark')
+    ? 'dark'
+    : 'light'
 }

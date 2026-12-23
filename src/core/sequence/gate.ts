@@ -1,4 +1,4 @@
-import mermaid from 'mermaid'
+import { prepareMermaid } from '../mermaidPrepare'
 import { normalizeLabel } from './labels'
 import { buildSeqModel } from './model'
 import {
@@ -9,45 +9,91 @@ import {
   type SnapMessage
 } from './snapshot'
 
-interface DbActor {
-  name: string
-  description?: string
-  type?: string
-}
-interface DbMessage {
-  type: number
+interface SequenceStatement {
+  kind: string
   from?: string
   to?: string
-  message?: unknown
-  placement?: number
+  text?: string
+  arrow?: string
+  activation?: string
+  participant?: string
+  active?: boolean
+  placement?: string
+  participants?: string[]
+  fragment?: string
+  color?: string
+  sections?: { label?: string; statements: SequenceStatement[] }[]
+  statements?: SequenceStatement[]
 }
-interface SequenceDbLike {
-  getActors(): Map<string, DbActor>
-  getMessages(): DbMessage[]
-  LINETYPE: Record<string, number>
+interface SequenceModel {
+  participants: { id: string; label: string; kind: string }[]
+  statements: SequenceStatement[]
 }
 
 /** Parses `text` with Mermaid itself and returns its semantic snapshot (throws on a syntax error). */
 export async function extractSeqSnapshot(text: string): Promise<SeqSnapshot> {
-  const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
-  const db = diag.db as unknown as SequenceDbLike
-  if (typeof db.getActors !== 'function' || typeof db.getMessages !== 'function') {
+  const parsed = await prepareMermaid(text)
+  const model = parsed.parse.model as unknown as SequenceModel
+  if (!Array.isArray(model.participants) || !Array.isArray(model.statements)) {
     throw new Error('Not a sequence diagram')
   }
-  const names: Record<number, string> = {}
-  for (const [name, value] of Object.entries(db.LINETYPE)) names[value] = name
-  const actors = [...db.getActors().values()].map((a) => ({
-    id: a.name,
-    label: normalizeLabel(a.description ?? a.name),
-    type: a.type
+  const actors = model.participants.map((a) => ({
+    id: a.id,
+    label: normalizeLabel(a.label),
+    type: a.kind
   }))
-  const messages: SnapMessage[] = db.getMessages().map((m) => ({
-    type: names[m.type],
-    from: m.from,
-    to: m.to,
-    text: typeof m.message === 'string' ? normalizeLabel(m.message) : '',
-    placement: m.placement === undefined ? undefined : String(m.placement)
-  }))
+  const messages: SnapMessage[] = []
+  const visit = (statements: SequenceStatement[]): void => {
+    for (const s of statements) {
+      if (s.kind === 'message') {
+        messages.push({
+          type: s.arrow?.toUpperCase(),
+          from: s.from,
+          to: s.to,
+          text: normalizeLabel(s.text ?? '')
+        })
+        if (s.activation)
+          messages.push({
+            type: s.activation === 'activate' ? 'ACTIVE_START' : 'ACTIVE_END',
+            from: s.activation === 'activate' ? s.to : s.from
+          })
+      } else if (s.kind === 'activation') {
+        messages.push({ type: s.active ? 'ACTIVE_START' : 'ACTIVE_END', from: s.participant })
+      } else if (s.kind === 'autonumber') {
+        messages.push({ type: 'AUTONUMBER' })
+      } else if (s.kind === 'note') {
+        messages.push({
+          type: 'NOTE',
+          from: s.participants?.[0],
+          to: s.participants?.[1] ?? s.participants?.[0],
+          text: normalizeLabel(s.text ?? ''),
+          placement: ({ left: '0', right: '1', over: '2' } as Record<string, string>)[
+            s.placement ?? ''
+          ]
+        })
+      } else if (s.kind === 'fragment' || s.kind === 'rect') {
+        const fragment = s.kind === 'rect' ? 'rect' : (s.fragment ?? '')
+        const prefix = fragment.toUpperCase()
+        const sections = s.sections ?? [{ label: s.color, statements: s.statements ?? [] }]
+        messages.push({ type: `${prefix}_START`, text: normalizeLabel(sections[0]?.label ?? '') })
+        sections.forEach((section, index) => {
+          if (index)
+            messages.push({
+              type:
+                fragment === 'alt'
+                  ? 'ALT_ELSE'
+                  : fragment === 'critical'
+                    ? 'CRITICAL_OPTION'
+                    : 'PAR_AND',
+              text: normalizeLabel(section.label ?? '')
+            })
+          visit(section.statements)
+        })
+        messages.push({ type: fragment === 'par_over' ? 'PAR_END' : `${prefix}_END` })
+      }
+    }
+  }
+  visit(model.statements)
   return { actors, messages }
 }
 

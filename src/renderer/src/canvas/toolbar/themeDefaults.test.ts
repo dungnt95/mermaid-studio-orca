@@ -20,13 +20,19 @@ interface FakePath {
   width?: string
   dash?: string
 }
-function roughNode(paths: FakePath[], labelColor = 'rgb(51, 51, 51)'): Element {
-  const els = paths.map((p) => ({ ...p, closest: () => null }))
+function roughNode(paths: FakePath[], labelColor = 'rgb(51, 51, 51)', v13 = false): Element {
+  const els = paths.map((p) => ({
+    ...p,
+    closest: () => null,
+    getAttribute: (name: string) =>
+      name === 'fill' ? 'none' : name === 'stroke-width' ? '1.5' : null,
+    hasAttribute: (name: string) => name === 'stroke'
+  }))
   const label = { color: labelColor }
   return {
-    classList: { contains: (c: string) => c === 'rough-node' },
-    getAttribute: (n: string) => (n === 'data-look' ? 'handDrawn' : null),
-    querySelectorAll: (sel: string) => (sel === 'path' ? els : []),
+    classList: { contains: (c: string) => !v13 && c === 'rough-node' },
+    getAttribute: (n: string) => (!v13 && n === 'data-look' ? 'handDrawn' : null),
+    querySelectorAll: (sel: string) => (sel === 'path' || sel === 'g > path' ? els : []),
     querySelector: (sel: string) => (sel.includes('nodeLabel') ? label : null),
     __label: label
   } as unknown as Element
@@ -61,6 +67,19 @@ describe('readEffectiveNodeStyle (handDrawn / rough.js nodes)', () => {
       'stroke-dasharray': '5px, 5px',
       color: '#333333'
     })
+  })
+
+  it('reads v13 sketch paths without a rough-node class', () => {
+    stubComputed()
+    const style = readEffectiveNodeStyle(
+      roughNode(
+        [{ stroke: 'rgb(255, 0, 0)' }, { stroke: 'rgb(0, 0, 255)', width: '2px' }],
+        undefined,
+        true
+      )
+    )
+    expect(style?.fill).toBe('#ff0000')
+    expect(style?.stroke).toBe('#0000ff')
   })
 
   it('treats rough.js "0 0" dash as solid and keeps translucent fills', () => {

@@ -4,7 +4,7 @@
  * declared it would produce (structure, shapes, ids, text, icons, classes).
  * Parse-only: never calls `mermaid.initialize` (renders own that, see mermaidRender.ts).
  */
-import mermaid from 'mermaid'
+import { prepareMermaid } from '../mermaidPrepare'
 import { MINDMAP_TYPE, type MindmapModel, type MindmapShape } from './model'
 
 export interface MindmapTree {
@@ -16,36 +16,45 @@ export interface MindmapTree {
   children: MindmapTree[]
 }
 
-interface DbNode {
-  nodeId: string
-  descr: string
-  type: number
-  icon?: string
-  class?: string
-  children: DbNode[]
-}
-
-function toTree(n: DbNode): MindmapTree {
-  const t: MindmapTree = {
-    nodeId: n.nodeId,
-    descr: n.descr,
-    type: n.type,
-    children: n.children.map(toTree)
-  }
-  if (n.icon) t.icon = n.icon
-  if (n.class) t.class = n.class
-  return t
+interface ParsedNode {
+  id: string
+  label: string
+  shape: string
+  icon?: { text: string }
+  classes: string[]
+  children: number[]
 }
 
 /** Mermaid's mindmap node tree for `text` (throws Mermaid's own error when it does not parse). */
 export async function extractMindmapTree(text: string): Promise<MindmapTree> {
-  if (typeof document === 'undefined') {
-    throw new Error('extractMindmapTree requires a DOM (renderer or jsdom).')
+  const parsed = await prepareMermaid(text)
+  const model = parsed.parse.model as unknown as { nodes?: ParsedNode[] }
+  const nodes = model.nodes
+  if (!nodes?.length) throw new Error('Mermaid produced an empty mindmap.')
+  const shapes: Record<string, MindmapShape> = {
+    default: 'default',
+    rect: 'square',
+    rounded: 'rounded',
+    circle: 'circle',
+    cloud: 'cloud',
+    bang: 'bang',
+    hexagon: 'hexagon'
   }
-  const diagram = await mermaid.mermaidAPI.getDiagramFromText(text)
-  const root = (diagram.db as unknown as { getMindmap(): DbNode | null }).getMindmap()
-  if (!root) throw new Error('Mermaid produced an empty mindmap.')
-  return toTree(root)
+  const toTree = (index: number): MindmapTree => {
+    const n = nodes[index]
+    const shape = shapes[n.shape]
+    if (!shape) throw new Error(`Unsupported mindmap shape: ${n.shape}`)
+    const tree: MindmapTree = {
+      nodeId: n.id,
+      descr: n.label,
+      type: MINDMAP_TYPE[shape],
+      children: n.children.map(toTree)
+    }
+    if (n.icon) tree.icon = n.icon.text
+    if (n.classes.length) tree.class = n.classes.join(' ')
+    return tree
+  }
+  return toTree(0)
 }
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()

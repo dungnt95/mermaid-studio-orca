@@ -24,7 +24,27 @@ describe('dev host', () => {
     expect((await createHost('mermaid')).initial.text).toContain('flowchart')
     const md = await createHost('markdown')
     expect(md.initial.text.match(/```mermaid/g)).toHaveLength(2)
+    expect(JSON.parse((await createHost('json')).initial.text).name).toBe('Mermaid Studio')
+    expect((await createHost('yaml')).initial.text).toContain('name: Mermaid Studio')
     expect(document.documentElement.classList.contains('light')).toBe(true)
+  })
+
+  it.each(['json', 'yaml'] as const)('round-trips and merges raw %s files', async (kind) => {
+    const original =
+      '---\r\nmermaid-studio-layout: {"version":1,"blocks":[]}\r\n---\r\na\r\nb\r\nc\r\nd\r\ne\r\n'
+    window.__studioDevInitial = original
+    const host = await createHost(kind)
+    expect(host.initial).toEqual({ text: original, layout: null })
+    const seen: string[] = []
+    host.onReplace((value) => seen.push(value.text))
+    host.change({ text: original.replace('e\r\n', 'E\r\n'), layout: layout() })
+    window.__studioDev!.replaceFromOutside(original.replace('a\r\n', 'A\r\n'))
+    const merged = original.replace('a\r\n', 'A\r\n').replace('e\r\n', 'E\r\n')
+    expect(seen).toEqual([merged])
+    expect(window.__studioDev!.getFileText()).toBe(merged)
+    host.change({ text: merged, layout: layout() })
+    await host.flush()
+    expect(window.__studioDev!.getFileText()).toBe(merged)
   })
 
   it('writes the layout comment after flush', async () => {

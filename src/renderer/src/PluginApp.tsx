@@ -1,4 +1,5 @@
 import { redo, undo } from '@codemirror/commands'
+import type { ChangeSet } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { findBlocks, hashContent, type Block } from '../../core/fence'
@@ -36,17 +37,17 @@ import {
   findEngineSnapshot,
   minimalChange,
   pushEngineSnapshots,
-  withFrontmatterLayout,
   type EngineSnapshot
 } from './canvas/engineLayout'
 import { PreviewPane, type PreviewPaneHandle } from './components/PreviewPane'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { TopBar, type BlockOption, type ExportKind } from './components/TopBar'
-import { replaceDocument } from './components/docEdit'
+import { applyDocumentChanges, replaceDocument } from './components/docEdit'
 import { dispatchPatches, runOp } from './canvas/opRunner'
 import {
   readConfigLayoutFrontmatter,
   readDiagramStyle,
+  withFrontmatterLayout,
   writeDiagramStyle,
   type DiagramStylePatch
 } from './components/frontmatter'
@@ -70,7 +71,22 @@ import type {
   PreviewThemeSetting
 } from './types'
 
-const KNOWN_THEMES: readonly string[] = ['default', 'dark', 'forest', 'neutral', 'base']
+const KNOWN_THEMES: readonly PreviewThemeSetting[] = [
+  'default',
+  'dark',
+  'forest',
+  'neutral',
+  'base',
+  'classic',
+  'classic-dark',
+  'neo',
+  'neo-dark',
+  'redux',
+  'redux-color',
+  'redux-dark',
+  'redux-dark-color',
+  'auto'
+]
 const KNOWN_LOOKS: readonly string[] = ['classic', 'neo', 'handDrawn']
 const NEW_BLOCK_TEMPLATE = 'flowchart TD\n  A[Start] --> B[Next]\n'
 const SHORTCUT_KEYS = new Map(SHORTCUTS.map((s) => [s.id, s.keys]))
@@ -151,12 +167,12 @@ interface InitialState {
 function computeInitial(host: StudioHost): InitialState {
   const { text, layout } = host.initial
   const sidecar = layout ?? createEmptySidecar()
-  if (host.fileKind === 'mermaid') {
+  if (host.fileKind !== 'markdown') {
     return {
       fileText: text,
       blocks: [],
       blockIndex: 0,
-      diagramText: text,
+      diagramText: text.replace(/\r\n?/g, '\n'),
       layout: loadBlockLayout(sidecar, 0, text),
       blockView: null
     }
@@ -185,6 +201,8 @@ function computeInitial(host: StudioHost): InitialState {
 
 export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Element {
   const isMarkdown = host.fileKind === 'markdown'
+  const dataKind = host.fileKind === 'json' || host.fileKind === 'yaml' ? host.fileKind : undefined
+  const [dataStyle, setDataStyle] = useState(() => readDiagramStyle(''))
   const readOnly = host.readOnly
   const initial = useMemo(() => computeInitial(host), [host])
 
@@ -208,7 +226,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   const [hasExportableSvg, setHasExportableSvg] = useState(false)
   const [svgTick, setSvgTick] = useState(0)
   const [lintError, setLintError] = useState<LintErrorSummary | null>(null)
-  const [cursorPos, setCursorPos] = useState({ line: 1, column: 1 })
+  const [cursorPos, setCursorPos] = useState({ line: 1, column: 1, offset: 0 })
   const [notice, setNotice] = useState<string | null>(null)
   const [conflictBanner, setConflictBanner] = useState(false)
 
@@ -293,7 +311,11 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
     [blocks, isMarkdown]
   )
 
-  const diagramKind = useMemo(() => detectDiagramKind(diagramText), [diagramText])
+  const diagramKind = useMemo(
+    () => dataKind ?? detectDiagramKind(diagramText),
+    [diagramText, dataKind]
+  )
+  const isArchitecture = diagramKind === 'architecture' || diagramKind === 'architecture-beta'
   const isFlowchart = isFlowchartKind(diagramKind)
   const flowParsed = useMemo(() => {
     if (!isFlowchart) return null
@@ -307,14 +329,19 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   )
 
   const hasDiagram = !isMarkdown || blockIndex >= 0
-  const effectiveEditMode = editMode && !readOnly
-  const frontmatterLayout = useMemo(() => readConfigLayoutFrontmatter(diagramText), [diagramText])
-  // Theme and look live in the diagram's frontmatter; Mermaid itself reads them from there,
-  // so these values only drive the surrounding chrome (canvas surface, look badge).
-  const diagramStyle = useMemo(() => readDiagramStyle(diagramText), [diagramText])
+  const effectiveEditMode = editMode && !readOnly && !/^(json|yaml)(-beta)?$/.test(diagramKind)
+  const frontmatterLayout = useMemo(
+    () => (dataKind ? null : readConfigLayoutFrontmatter(diagramText)),
+    [diagramText, dataKind]
+  )
+  // Raw data never carries Mermaid settings, even if a YAML file starts with `---`.
+  const diagramStyle = useMemo(
+    () => (dataKind ? dataStyle : readDiagramStyle(diagramText)),
+    [dataKind, dataStyle, diagramText]
+  )
   const settings = useMemo<PreviewSettings>(
     () => ({
-      theme: (diagramStyle.theme && KNOWN_THEMES.includes(diagramStyle.theme)
+      theme: (diagramStyle.theme && KNOWN_THEMES.some((theme) => theme === diagramStyle.theme)
         ? diagramStyle.theme
         : diagramStyle.theme
           ? 'default'
@@ -322,9 +349,10 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
       look: (diagramStyle.look && KNOWN_LOOKS.includes(diagramStyle.look)
         ? diagramStyle.look
         : 'classic') as PreviewLookSetting,
+      themeVariables: dataKind ? diagramStyle.themeVariables : undefined,
       layout: 'dagre'
     }),
-    [diagramStyle]
+    [diagramStyle, dataKind]
   )
   const effectiveLayoutEngine: PreviewLayoutSetting = layoutEngine ?? settings.layout
 
@@ -360,8 +388,9 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
 
       if (!isMarkdown) {
         const loaded = loadBlockLayout(sidecarRef.current, 0, value.text)
-        setDiagramText(value.text)
-        editorRef.current?.applyExternal(value.text)
+        const source = value.text.replace(/\r\n?/g, '\n')
+        setDiagramText(source)
+        editorRef.current?.applyExternal(source)
         applyLayout(loaded)
         return
       }
@@ -407,16 +436,17 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   useEffect(() => host.onColorScheme(setScheme), [host])
 
   const handleEditorChange = useCallback(
-    (nextText: string, external: boolean) => {
+    (nextText: string, external: boolean, changes: ChangeSet) => {
       setDiagramText(nextText)
+      if (external) return // onReplace already stored the exact text from the host.
       if (isMarkdown) {
         const view = blockViewRef.current
         if (!view) return
         setFileText(composeBlockView(view, nextText))
       } else {
-        setFileText(nextText)
+        setFileText(applyDocumentChanges(fileTextRef.current, nextText, changes))
       }
-      if (!external) emitChange()
+      emitChange()
     },
     [emitChange, isMarkdown, setDiagramText, setFileText]
   )
@@ -719,9 +749,14 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
         handleSwitchLayoutMode('manual', seededPositions)
         return
       }
+      const text = diagramTextRef.current
+      if (isArchitecture && frontmatterLayout && editorView) {
+        const engine = choice === 'elk' ? 'elk' : 'compass'
+        replaceDocument(editorView, withFrontmatterLayout(text, engine), 'input.layout')
+        return
+      }
       setLayoutEngine(choice)
       const index = blockIndexRef.current
-      const text = diagramTextRef.current
       if (isFlowchart) {
         const withEngine = setBlockEngine(
           sidecarRef.current,
@@ -737,7 +772,17 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
       }
       if (layoutModeRef.current !== 'auto') setLayoutMode('auto')
     },
-    [handleSwitchLayoutMode, isFlowchart, persistSidecar, readOnly, setLayoutEngine, setLayoutMode]
+    [
+      handleSwitchLayoutMode,
+      isFlowchart,
+      isArchitecture,
+      frontmatterLayout,
+      editorView,
+      persistSidecar,
+      readOnly,
+      setLayoutEngine,
+      setLayoutMode
+    ]
   )
 
   /** Manual mode: an engine was picked; adopt its auto-layout positions as ONE undoable step. */
@@ -822,6 +867,15 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   const handleStyleChange = useCallback(
     (patch: DiagramStylePatch) => {
       if (!editorView || readOnly) return
+      if (dataKind) {
+        setDataStyle((style) => ({
+          theme: patch.theme === undefined ? style.theme : patch.theme,
+          look: patch.look === undefined ? style.look : patch.look,
+          themeVariables:
+            patch.themeVariables === undefined ? style.themeVariables : (patch.themeVariables ?? {})
+        }))
+        return
+      }
       const next = writeDiagramStyle(diagramTextRef.current, patch)
       if (next === null) {
         setNotice('Cannot change theme: this diagram uses inline YAML config.')
@@ -829,7 +883,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
       }
       replaceDocument(editorView, next, 'input.theme')
     },
-    [editorView, readOnly]
+    [dataKind, editorView, readOnly]
   )
 
   const handleResetColors = useCallback(async () => {
@@ -1084,7 +1138,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   return (
     <div className="app-shell">
       <TopBar
-        title={isMarkdown ? 'Markdown' : 'Mermaid'}
+        title={dataKind?.toUpperCase() ?? (isMarkdown ? 'Markdown' : 'Mermaid')}
         blocks={blockOptions}
         blockIndex={blockIndex}
         onSelectBlock={handleSelectBlock}
@@ -1134,6 +1188,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
               <EditorPane
                 key={blockIndex}
                 text={diagramText}
+                dataKind={dataKind}
                 readOnly={readOnly}
                 appearance={scheme}
                 initialPositions={manualPositions}
@@ -1144,7 +1199,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
                 onChange={handleEditorChange}
                 onLintChange={setLintError}
                 onCursorChange={(line, column, offset, fromCanvasOp) => {
-                  setCursorPos({ line, column })
+                  setCursorPos({ line, column, offset })
                   if (!fromCanvasOp && flowParsed) {
                     handleCanvasSelectionChange(
                       rangeToSelection(flowParsed.model, offset, flowParsed.statements)
@@ -1166,6 +1221,8 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
               <PreviewPane
                 tabId={`block-${blockIndex}`}
                 text={diagramText}
+                dataKind={dataKind}
+                cursorOffset={cursorPos.offset}
                 diagramKind={diagramKind}
                 flowModel={flowParsed?.model}
                 settings={settings}

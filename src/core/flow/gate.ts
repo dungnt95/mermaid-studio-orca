@@ -1,4 +1,4 @@
-import mermaid from 'mermaid'
+import { prepareMermaid } from '../mermaidPrepare'
 import type { FlowModel } from './model'
 import { shortShapeName } from './shapes'
 
@@ -147,7 +147,7 @@ export interface VerifyOpResult {
 }
 
 interface RawDbVertex {
-  id?: string
+  id: string
   text?: string
   type?: string
   classes?: string[]
@@ -170,11 +170,6 @@ interface RawDbEdge {
   isUserDefinedId?: boolean
 }
 
-interface RawDbEdgeList extends Array<RawDbEdge> {
-  defaultStyle?: string[]
-  defaultInterpolate?: string
-}
-
 interface RawDbSubgraph {
   id: string
   title?: string
@@ -182,26 +177,14 @@ interface RawDbSubgraph {
   dir?: string
 }
 
-interface FlowDbLike {
-  getVertices(): Map<string, RawDbVertex>
-  getEdges(): RawDbEdgeList
-  getSubGraphs(): RawDbSubgraph[]
-  getDirection(): string | undefined
-  getTooltip?(id: string): string | undefined
-}
-
-let mermaidInitialized = false
-
-function ensureMermaidReady(): void {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    throw new Error(
-      'extractDb requires a DOM environment (browser renderer or Vitest // @vitest-environment jsdom)'
-    )
-  }
-  if (!mermaidInitialized) {
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
-    mermaidInitialized = true
-  }
+interface PreparedFlowModel {
+  direction?: string
+  vertices: RawDbVertex[]
+  edges: RawDbEdge[]
+  subgraphs: RawDbSubgraph[]
+  tooltips: Array<[string, string]>
+  defaultStyle?: string[]
+  defaultInterpolate?: string
 }
 
 function normalizeStyleDeclarations(raw: string | readonly string[] | undefined): string[] {
@@ -291,20 +274,23 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 }
 
 export async function extractDb(text: string): Promise<ExtractedFlowDb> {
-  ensureMermaidReady()
-  const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
-  const db = diag.db as unknown as FlowDbLike
-
-  const rawVerts = db.getVertices()
-  const rawEdges = db.getEdges()
-  const rawSubgraphs = db.getSubGraphs()
-  const direction = db.getDirection()
+  const prepared = await prepareMermaid(text)
+  if (!prepared.diagramType.startsWith('flowchart')) {
+    throw new Error(`Expected a flowchart, got ${prepared.diagramType}`)
+  }
+  const model = prepared.parse.model as PreparedFlowModel
+  const rawVerts = model.vertices
+  const rawEdges = model.edges
+  const rawSubgraphs = model.subgraphs
+  const direction = model.direction
+  const tooltips = new Map(model.tooltips)
 
   const vertexIds: string[] = []
   const vertices = new Map<string, DbVertexSnapshot>()
   const classesByVertex = new Map<string, string[]>()
 
-  for (const [id, dv] of rawVerts.entries()) {
+  for (const dv of rawVerts) {
+    const id = dv.id
     vertexIds.push(id)
     const sortedClasses = [...(dv.classes ?? [])].sort()
     classesByVertex.set(id, sortedClasses)
@@ -316,7 +302,7 @@ export async function extractDb(text: string): Promise<ExtractedFlowDb> {
       styles: [...(dv.styles ?? [])],
       link: dv.link,
       linkTarget: dv.linkTarget,
-      tooltip: db.getTooltip?.(id)
+      tooltip: tooltips.get(id)
     })
   }
 
@@ -359,10 +345,10 @@ export async function extractDb(text: string): Promise<ExtractedFlowDb> {
     classesByVertex,
     subgraphs,
     linkStyleByEdgeIndex,
-    defaultLinkStyle: rawEdges.defaultStyle
-      ? normalizeStyleDeclarations(rawEdges.defaultStyle)
+    defaultLinkStyle: model.defaultStyle
+      ? normalizeStyleDeclarations(model.defaultStyle)
       : undefined,
-    defaultInterpolate: rawEdges.defaultInterpolate
+    defaultInterpolate: model.defaultInterpolate
   }
 }
 

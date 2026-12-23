@@ -1,4 +1,4 @@
-"""Generate the 6 Orca listing HTML slides in Pieter Pot editorial pastel style."""
+"""Generate the Orca listing HTML slides in Pieter Pot editorial pastel style."""
 
 from pathlib import Path
 import sys
@@ -75,10 +75,14 @@ cover_lockup = (
 cover_chips = ''.join(
     f'<span class="chip {cls}">{label}</span>'
     for label, cls in [
+        ('Mermaid 13', 'chip-yellow'),
         ('Flowchart', 'chip-mint'),
         ('Sequence', 'chip-lavender'),
         ('State', 'chip-peach'),
-        ('Themes', 'chip-yellow'),
+        ('Mindmap', 'chip-pink'),
+        ('Architecture', 'chip-mint'),
+        ('JSON', 'chip-lavender'),
+        ('YAML', 'chip-peach'),
         ('SVG / PNG export', 'chip-pink'),
     ]
 )
@@ -90,14 +94,15 @@ cover = (
       'line-height:1.04;z-index:5">Draw your Mermaid.<br><em>Don’t just write it.</em></h1>'
     + '<p class="sub" style="position:absolute;left:88px;top:372px;width:430px;'
       'font-size:27px;line-height:1.3;margin-top:0;z-index:5">'
-      'WYSIWYG canvas editor<br>for Mermaid in Orca</p>'
-    + f'<div style="position:absolute;left:88px;top:472px;width:430px;display:flex;'
+      'Edit diagrams on the canvas.<br>Explore data as a tree.</p>'
+    + f'<div style="position:absolute;left:88px;top:468px;width:421px;display:flex;'
       f'flex-wrap:wrap;gap:10px;z-index:5">{cover_chips}</div>'
     + win(556, 392, 1020, 639, 's1.png', 0, 0, 0.68, 'transform:rotate(-1.2deg);z-index:6')
-    + win(58, 616, 400, 320, 's4a.png', 698, 174, 0.5, 'transform:rotate(-4deg);z-index:7')
-    + win(1244, 44, 290, 268, 's4b.png', 694, 118, 0.36, 'transform:rotate(3.5deg);z-index:7')
+    + win(70, 657, 440, 268, 's6.png', 699, 251, 0.55, 'transform:rotate(-4deg);z-index:7')
+    + win(935, 64, 306, 250, 's4a.png', 698, 154, 0.38, 'transform:rotate(-3deg);z-index:7')
+    + win(1262, 44, 268, 286, 's4b.png', 775, 132, 0.4, 'transform:rotate(3.5deg);z-index:7')
     + sticker('sparkles', 494, 358, 92, rotate=-10, z=20)
-    + sticker('nodes', 1152, 232, 118, rotate=9, z=20)
+    + sticker('nodes', 1188, 251, 108, rotate=9, z=20)
 )
 page('cover', cover, 'cream')
 
@@ -123,6 +128,57 @@ s1 = (
 page('screenshot-1', s1, 'cream')
 
 
+# ---- Architecture: canvas and detail of the offline picker
+architecture = (
+    bg_geo(
+        '<circle cx="1320" cy="580" r="630" fill="var(--shape)"/>'
+        '<path d="M0 710 Q280 660 460 1000 H0Z" fill="var(--shape)"/>'
+    )
+    + head(
+        'Architecture',
+        'Connect services. <em>Map your cloud.</em>',
+        'Drag between ports, group services and pick icons offline. Switch between Compass and ELK.',
+        x=70,
+    )
+    + win(68, 302, 918, 632, 'cloud.png', 694, 230, 1.14)
+    + win(1028, 302, 504, 632, 'icons.png', 895, 337, 1.4)
+    + '<div class="tag tag-mint" style="left:70px;top:250px">Four connection ports</div>'
+    + '<div class="tag tag-yellow" style="left:1028px;top:250px">Offline icons</div>'
+    + sticker('nodes', 1410, 116, 120, rotate=8)
+)
+page('architecture', architecture, 'lavender')
+
+
+# ---- Data: put the selected source lines next to the corresponding tree.
+def data_card(x, entry, tag):
+    return (
+        win(x, 315, 742, 600, entry + '.png', 690, 42, 0.69, cls='tree')
+        + win(x, 315, 191, 600, entry + '.png', 0, 0, 0.71, 'z-index:4', 'source')
+        + f'<div class="tag tag-{tag}" style="left:{x}px;top:260px">{entry.upper()}</div>'
+    )
+
+
+data = (
+    bg_geo(
+        '<circle cx="180" cy="880" r="620" fill="var(--shape)"/>'
+        '<path d="M1180 0 Q1200 190 1600 340 V0Z" fill="var(--shape)"/>'
+    )
+    + head(
+        'JSON &amp; YAML',
+        'From tree to source <em>in one click.</em>',
+        'Select a key or value to find it in the file. Fold branches or choose how many levels to show.',
+        x=68,
+    )
+    + data_card(42, 'json', 'yellow')
+    + data_card(816, 'yaml', 'peach')
+    + sticker('sparkles', 1418, 78, 110, rotate=10)
+)
+page('data', data, 'mint', '''
+.tree img { margin-left: 184px }
+.source { border-radius: 18px 0 0 18px; border-right-width: 1px; box-shadow: none }
+''')
+
+
 # ---- 2: shapes & styling (mint)
 s2_bg = bg_geo(
     '<polygon points="-20,310 920,-20 1180,740 -20,580" fill="var(--shape)"/>'
@@ -140,7 +196,7 @@ s2 = (
     + win(100, 320, 650, 620, 's2a.png', 690, 118, 0.86, 'z-index:6')
     + win(850, 320, 650, 620, 's2c.png', 690, 118, 0.86, 'z-index:6')
     + '<div class="tag tag-yellow" style="left:120px;top:262px;z-index:12">Fill, border &amp; text colour</div>'
-    + '<div class="tag tag-peach" style="left:870px;top:262px;z-index:12">Mermaid 12 shape library</div>'
+    + '<div class="tag tag-peach" style="left:870px;top:262px;z-index:12">Mermaid shape library</div>'
     + sticker('shapes', 1420, 210, 128, rotate=10, z=20)
     + sticker('flower', 742, 844, 116, rotate=-8, z=20)
 )

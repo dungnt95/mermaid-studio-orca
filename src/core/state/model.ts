@@ -727,11 +727,8 @@ export function parseStateDiagram(text: string): StateModel {
 
   for (const info of states.values()) {
     if (info.anchorStmt === -1) info.anchorStmt = info.mentions[0]
-    const first = info.descStmts[0]
-    if (first !== undefined) {
-      const t = stmts[first].text ?? ''
-      if (t !== '') info.label = t
-    }
+    const descriptions = info.descStmts.map((index) => stmts[index].text ?? '').filter(Boolean)
+    if (descriptions.length) info.label = descriptions.join('<br/>')
   }
 
   return {

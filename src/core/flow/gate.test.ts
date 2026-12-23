@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { buildModel, compareModel, extractDb, splitStatements, verifyOp } from './index'
 
@@ -35,6 +34,37 @@ describe('gate.ts', () => {
 
     const model = buildModel(splitStatements(src))
     expect(compareModel(model, db)).toEqual({ ok: true, diffs: [] })
+  })
+
+  it('preserves links, tooltips, edge metadata and default interpolation without a DOM', async () => {
+    const db = await extractDb(
+      [
+        'flowchart LR',
+        '  A e1@--> B',
+        '  e1@{ animate: true, animation: fast }',
+        '  click A "https://example.com" "Open" _blank',
+        '  linkStyle default interpolate basis'
+      ].join('\n')
+    )
+
+    expect(db.vertices.get('A')).toMatchObject({
+      link: 'https://example.com',
+      linkTarget: '_blank',
+      tooltip: 'Open'
+    })
+    expect(db.edges[0]).toMatchObject({
+      id: 'e1',
+      isUserDefinedId: true,
+      animate: true,
+      animation: 'fast'
+    })
+    expect(db.defaultInterpolate).toBe('basis')
+  })
+
+  it('rejects non-flowchart diagrams', async () => {
+    await expect(extractDb('sequenceDiagram\n Alice->>Bob: Hello')).rejects.toThrow(
+      'Expected a flowchart'
+    )
   })
 
   it('compareModel detects vertex, edge, class, and linkStyle mismatches', async () => {

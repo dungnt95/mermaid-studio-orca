@@ -1,5 +1,6 @@
-// Generates icon.png (256x256 RGBA) via Playwright Chromium from a self-contained SVG:
-// Pieter Pot–inspired Warm Oat Cream rounded square + playful stylized mermaid tail.
+// Generates icon.png (256x256 RGBA) and icon-new-file.png (128x128 RGBA) via Playwright Chromium:
+// - icon.png: Pieter Pot–inspired Warm Oat Cream rounded square + playful stylized mermaid tail.
+// - icon-new-file.png: Minimalist monochrome Lucide-style mermaid tail outline for Orca's `+` menu.
 import { chromium } from '@playwright/test'
 import { inflateSync, deflateSync } from 'node:zlib'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -7,7 +8,9 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SIZE = 256
+const NEW_FILE_SIZE = 128
 const out = resolve(dirname(fileURLToPath(import.meta.url)), '../icon.png')
+const newFileOut = resolve(dirname(fileURLToPath(import.meta.url)), '../icon-new-file.png')
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
   <defs>
@@ -92,6 +95,42 @@ const html = `<!doctype html>
 </style>
 </head>
 <body>${svg}</body>
+</html>`
+
+// Minimalist Lucide-matched monochrome mermaid tail outline (24x24 grid -> 128x128 RGBA)
+const newFileSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${NEW_FILE_SIZE}" height="${NEW_FILE_SIZE}" viewBox="0 0 24 24" fill="none" stroke="#7A7A7A" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Smooth S-curve mermaid tail rising from lower-left into twin soft playful flukes -->
+  <path d="
+    M 13.3 7.8
+    C 14.8 4.2, 18.5 4.2, 20.1 7.1
+    C 20.6 8.0, 20.2 9.0, 19.2 9.6
+    C 17.5 10.6, 14.8 10.7, 14.1 12.6
+    C 13.4 16.1, 11.4 20.2, 7.0 20.4
+    C 4.1 20.5, 3.1 18.3, 4.3 16.3
+    C 5.9 13.7, 10.9 13.5, 10.5 11.3
+    C 10.0 9.4, 7.5 9.1, 5.5 6.9
+    C 4.9 6.1, 5.1 5.0, 6.0 4.3
+    C 8.0 2.9, 11.5 4.1, 13.3 7.8
+    Z
+  " />
+  <!-- Crisp short fin-center notch -->
+  <path d="M 13.3 7.8 Q 12.8 9.0, 12.5 10.0" />
+  <!-- Airy single scale arc centered inside lower tail belly -->
+  <path d="M 7.3 16.6 Q 8.4 17.5, 9.5 16.6" />
+  <!-- Minimal water-ripple wave accent balancing the lower-right pocket -->
+  <path d="M 15.0 18.7 Q 16.2 17.8, 17.4 18.7 T 19.8 18.7" />
+</svg>`
+
+const newFileHtml = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: ${NEW_FILE_SIZE}px; height: ${NEW_FILE_SIZE}px; background: transparent; overflow: hidden; }
+  svg { display: block; width: ${NEW_FILE_SIZE}px; height: ${NEW_FILE_SIZE}px; }
+</style>
+</head>
+<body>${newFileSvg}</body>
 </html>`
 
 // Losslessly pick the smallest PNG scanline filter strategy + zlib level 9
@@ -194,9 +233,11 @@ function recompressPng(pngBuf) {
 }
 
 mkdirSync(dirname(out), { recursive: true })
+mkdirSync(dirname(newFileOut), { recursive: true })
 
 const browser = await chromium.launch()
 let pngBuf
+let newFilePngBuf
 try {
   const page = await browser.newPage({
     viewport: { width: SIZE, height: SIZE },
@@ -204,6 +245,13 @@ try {
   })
   await page.setContent(html)
   pngBuf = await page.screenshot({ omitBackground: true })
+
+  const newFilePage = await browser.newPage({
+    viewport: { width: NEW_FILE_SIZE, height: NEW_FILE_SIZE },
+    deviceScaleFactor: 1
+  })
+  await newFilePage.setContent(newFileHtml)
+  newFilePngBuf = await newFilePage.screenshot({ omitBackground: true })
 } finally {
   await browser.close()
 }
@@ -211,3 +259,7 @@ try {
 const optimized = recompressPng(pngBuf)
 writeFileSync(out, optimized)
 console.log(`wrote ${out} (${optimized.length} bytes)`)
+
+const newFileOptimized = recompressPng(newFilePngBuf)
+writeFileSync(newFileOut, newFileOptimized)
+console.log(`wrote ${newFileOut} (${newFileOptimized.length} bytes)`)

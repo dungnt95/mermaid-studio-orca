@@ -1,3 +1,5 @@
+import type { ExtensionPlugin } from 'mermaid'
+
 /** Default (unstyled) node colours of the current diagram theme, as `#rrggbb`. */
 export interface NodeThemeDefaults {
   fill: string | undefined
@@ -13,31 +15,29 @@ export function cssColorToHex(value: string): string | undefined {
   return `#${[m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`
 }
 
-/**
- * Resolves the theme's default node fill / stroke / text colour by computing the style of a
- * throw-away unstyled `.node` inside the rendered SVG (so frontmatter themes and auto light/dark
- * are honoured exactly as Mermaid's scoped CSS applies them).
- */
-export function readNodeThemeDefaults(svgRoot: SVGSVGElement | null): NodeThemeDefaults | null {
-  const host = svgRoot?.querySelector('g')
-  if (!svgRoot || !host) return null
-  const probe = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-  probe.setAttribute('class', 'node default')
-  probe.setAttribute('visibility', 'hidden')
-  probe.innerHTML =
-    '<rect class="basic label-container"></rect><g class="label"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel"></span></div></foreignObject></g>'
-  host.appendChild(probe)
-  try {
-    const shape = getComputedStyle(probe.querySelector('rect') as Element)
-    const label = probe.querySelector('.nodeLabel')
-    return {
-      fill: cssColorToHex(shape.fill),
-      stroke: cssColorToHex(shape.stroke),
-      color: label ? cssColorToHex(getComputedStyle(label).color) : undefined
+const defaultsBySvg = new WeakMap<SVGSVGElement, NodeThemeDefaults>()
+
+/** Capture the resolved v13 palette before individual class/style overrides are painted. */
+export const nodePalette: ExtensionPlugin = {
+  id: 'studio-node-palette',
+  postParse(ast, { diagram, theme, state }) {
+    if (diagram === 'flowchart') {
+      state.palette = {
+        fill: theme.value('mainBkg'),
+        stroke: theme.value('nodeBorder'),
+        color: theme.value('nodeTextColor')
+      } satisfies NodeThemeDefaults
     }
-  } finally {
-    probe.remove()
+    return ast
+  },
+  afterMount(host, _result, state) {
+    const svg = host.querySelector('svg')
+    if (svg && state.palette) defaultsBySvg.set(svg, state.palette as NodeThemeDefaults)
   }
+}
+
+export function readNodeThemeDefaults(svgRoot: SVGSVGElement | null): NodeThemeDefaults | null {
+  return svgRoot ? (defaultsBySvg.get(svgRoot) ?? null) : null
 }
 
 const SHAPE_SELECTOR = 'rect, path, polygon, circle, ellipse'
@@ -73,7 +73,17 @@ function hexWithAlpha(hex: string, alpha: number): string {
 
 /** Mermaid's `handDrawn` look renders nodes through rough.js instead of a CSS-styled rect. */
 function isRoughNode(nodeEl: Element): boolean {
-  return nodeEl.classList.contains('rough-node') || nodeEl.getAttribute('data-look') === 'handDrawn'
+  if (nodeEl.classList.contains('rough-node') || nodeEl.getAttribute('data-look') === 'handDrawn') {
+    return true
+  }
+  // v13's sketch plugin emits a nested group of paths without a rough-node class.
+  const paths = nodeEl.querySelectorAll('g > path')
+  return (
+    paths.length >= 2 &&
+    paths[0].getAttribute('fill') === 'none' &&
+    paths[0].getAttribute('stroke-width') === '1.5' &&
+    paths[0].hasAttribute('stroke')
+  )
 }
 
 /**

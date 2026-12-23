@@ -18,6 +18,12 @@ export interface MermaidParseErrorHash {
 export interface MermaidParseErrorLike {
   name?: string
   message?: string
+  shortMessage?: string
+  code?: string
+  line?: number
+  column?: number
+  offset?: number
+  length?: number
   str?: string
   hash?: MermaidParseErrorHash
   mark?: { line?: number; column?: number; position?: number }
@@ -35,6 +41,7 @@ export function mermaidErrorToDiagnostics(err: unknown, doc: Text): Diagnostic[]
 
   const e = err as MermaidParseErrorLike
   const rawMessage =
+    (typeof e.shortMessage === 'string' && e.shortMessage) ||
     (typeof e.str === 'string' && e.str) ||
     (typeof e.message === 'string' && e.message) ||
     String(err)
@@ -48,7 +55,16 @@ export function mermaidErrorToDiagnostics(err: unknown, doc: Text): Diagnostic[]
   let to: number
 
   const loc = e.hash?.loc
-  if (loc && typeof loc.first_line === 'number') {
+  if (typeof e.offset === 'number') {
+    from = clampPos(e.offset)
+    to = clampPos(from + Math.max(1, e.length ?? 1))
+    if (to === from && from > 0) from--
+  } else if (typeof e.line === 'number') {
+    const line = doc.line(clampLine(e.line))
+    from = clampPos(line.from + Math.max(0, Math.min(line.length, (e.column ?? 1) - 1)))
+    to = clampPos(from + 1)
+    if (to === from && from > 0) from--
+  } else if (loc && typeof loc.first_line === 'number') {
     const firstLineNum = clampLine(loc.first_line)
     const lastLineNum = clampLine(
       typeof loc.last_line === 'number' ? Math.max(loc.first_line, loc.last_line) : firstLineNum
@@ -153,8 +169,21 @@ export function mermaidErrorToDiagnostics(err: unknown, doc: Text): Diagnostic[]
   ]
 }
 
+export function mermaidWarningsToDiagnostics(
+  warnings: readonly { message: string; range?: { start: number; end: number } }[],
+  doc: Text,
+  charOffset = 0
+): Diagnostic[] {
+  const clamp = (n: number): number => Math.max(0, Math.min(doc.length, n - charOffset))
+  return warnings.map((warning) => {
+    const from = clamp(warning.range?.start ?? charOffset)
+    const to = Math.max(from, clamp(warning.range?.end ?? charOffset))
+    return { from, to, severity: 'warning', source: 'mermaid', message: warning.message }
+  })
+}
+
 const DIAGRAM_KIND_RE =
-  /^(flowchart(?:-v2)?|graph|sequenceDiagram|classDiagram(?:-v2)?|stateDiagram(?:-v2)?|erDiagram|gantt|pie|gitGraph|mindmap|timeline|journey|quadrantChart|requirementDiagram|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|sankey-beta|xychart-beta|block-beta|packet-beta|kanban|architecture-beta|zenuml|radar-beta)\b/
+  /^(flowchart(?:-v2)?|graph|sequenceDiagram|classDiagram(?:-v2)?|stateDiagram(?:-v2)?|erDiagram|gantt|pie|gitGraph|mindmap|timeline|journey|quadrantChart|requirementDiagram|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|(?:sankey|xychart|block|packet|architecture|radar|json|yaml|treeview|treemap|venn|wardley|ishikawa|cynefin|eventmodeling|railroad|usecase|agentflow)(?:-beta)?|kanban|zenuml|info)\b/
 
 export function detectDiagramKind(source: string): string {
   const lines = source.split(/\r?\n/)

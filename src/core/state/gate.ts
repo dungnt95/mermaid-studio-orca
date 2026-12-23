@@ -1,8 +1,8 @@
 /**
  * Verification gate for the state-diagram editor: compares the lossless model (and the effect of
- * every op) against Mermaid's own parser/db. Needs a DOM (browser renderer or jsdom in tests).
+ * every op) against Mermaid's own parsed model.
  */
-import mermaid from 'mermaid'
+import { prepareMermaid } from '../mermaidPrepare'
 import { normalizeLabel, parseStateDiagram, type StateModel } from './model'
 
 export interface SnapState {
@@ -39,35 +39,21 @@ interface DbNode {
   parentId?: string
   isGroup?: boolean
   domId?: string
+  ast?: string
 }
 interface DbEdge {
   id: string
   start: string
   end: string
   label?: string
+  ast?: string
 }
-interface StateDbLike {
-  getData(): { nodes: DbNode[]; edges: DbEdge[] }
-  getDirection(): string
-}
-
-let initialized = false
-function ensureMermaid(): void {
-  if (typeof document === 'undefined' || typeof window === 'undefined') {
-    throw new Error('State gate requires a DOM environment')
-  }
-  if (!initialized) {
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
-    initialized = true
-  }
-}
-
-/**
- * The renderer has already initialized Mermaid (through the render queue): parse-only gate calls
- * must not call `initialize` again, it would reset the global config under a queued render.
- */
-export function assumeMermaidInitialized(): void {
-  initialized = true
+interface ParsedStateModel {
+  direction: string
+  states: { id: string; ast: string; kind: string; descriptions: string[]; parent?: string }[]
+  regions: { id: string; parent: string; ast: string }[]
+  transitions: { id: string; ast: string; from: string; to: string; label: string }[]
+  notes: { ast: string; target: string; text: string }[]
 }
 
 export interface DbData {
@@ -78,11 +64,51 @@ export interface DbData {
 
 /** Parses `text` with Mermaid and returns its flattened render data. Throws on a syntax error. */
 export async function loadDb(text: string): Promise<DbData> {
-  ensureMermaid()
-  const diag = await mermaid.mermaidAPI.getDiagramFromText(text)
-  const db = diag.db as unknown as StateDbLike
-  const data = db.getData()
-  return { nodes: data.nodes, edges: data.edges, direction: db.getDirection() }
+  const parsed = await prepareMermaid(text)
+  const model = parsed.parse.model as unknown as ParsedStateModel
+  if (!Array.isArray(model.states) || !Array.isArray(model.transitions)) {
+    throw new Error('Not a state diagram')
+  }
+  const shapes: Record<string, string> = {
+    start: 'stateStart',
+    end: 'stateEnd',
+    composite: 'roundedWithTitle',
+    choice: 'choice',
+    fork: 'fork',
+    join: 'join'
+  }
+  const nodes: DbNode[] = model.states.map((s) => ({
+    id: s.id,
+    ast: s.ast,
+    label: s.descriptions.join('<br/>') || s.id,
+    shape: shapes[s.kind] ?? 'rounded',
+    parentId: s.parent,
+    isGroup: s.kind === 'composite'
+  }))
+  nodes.push(
+    ...model.regions.map((r) => ({
+      id: r.id,
+      ast: r.ast,
+      shape: 'divider',
+      parentId: r.parent
+    }))
+  )
+  model.notes.forEach((n, i) =>
+    nodes.push({
+      id: `${n.target}----note-${i}`,
+      ast: n.ast,
+      label: n.text,
+      shape: 'note'
+    })
+  )
+  const edges: DbEdge[] = model.transitions.map((e) => ({
+    id: e.id,
+    ast: e.ast,
+    start: e.from,
+    end: e.to,
+    label: e.label
+  }))
+  return { nodes, edges, direction: model.direction }
 }
 
 const NOTE_NODE = /^(.+)----note-\d+$/

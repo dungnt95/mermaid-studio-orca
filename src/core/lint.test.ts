@@ -2,7 +2,8 @@
 import { Text } from '@codemirror/state'
 import mermaid from 'mermaid'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { detectDiagramKind, mermaidErrorToDiagnostics } from './lint'
+import { detectDiagramKind, mermaidErrorToDiagnostics, mermaidWarningsToDiagnostics } from './lint'
+import { prepareMermaid } from './mermaidPrepare'
 
 const BROKEN_SAMPLES: Array<{ name: string; code: string; expectedSlice?: string }> = [
   { name: '1_bad_arrow_single_dash', code: 'flowchart LR\n  A -> B', expectedSlice: '-' },
@@ -10,8 +11,7 @@ const BROKEN_SAMPLES: Array<{ name: string; code: string; expectedSlice?: string
   { name: '3_unclosed_quote', code: 'flowchart LR\n  A["Unclosed label] --> B' },
   {
     name: '4_unknown_diagram_header',
-    code: 'flowchar LR\n  A --> B',
-    expectedSlice: 'flowchar LR'
+    code: 'flowchar LR\n  A --> B'
   },
   { name: '5_unclosed_subgraph', code: 'flowchart LR\n  subgraph S1\n    A --> B' },
   { name: '6_stray_end', code: 'flowchart LR\n  A --> B\n  end', expectedSlice: 'end' },
@@ -19,7 +19,7 @@ const BROKEN_SAMPLES: Array<{ name: string; code: string; expectedSlice?: string
   {
     name: '8_unknown_v12_shape',
     code: 'flowchart LR\n  A@{ shape: totally_fake_shape }',
-    expectedSlice: 'totally_fake_shape'
+    expectedSlice: '@{ shape: totally_fake_shape }'
   },
   { name: '9_unclosed_pipe_edge_label', code: 'flowchart LR\n  A -->|missing close B' },
   {
@@ -28,8 +28,7 @@ const BROKEN_SAMPLES: Array<{ name: string; code: string; expectedSlice?: string
   },
   {
     name: '11_incomplete_classDef',
-    code: 'flowchart LR\n  A --> B\n  classDef',
-    expectedSlice: 'classDef'
+    code: 'flowchart LR\n  A --> B\n  classDef'
   },
   {
     name: '12_invalid_linkStyle_index',
@@ -92,6 +91,45 @@ describe('lint.ts', () => {
       Text.of(['', '---', 'badHeader', '  A --> B'])
     )
     expect(unknownDiag[0].from).toBe(5)
+  })
+
+  it('maps v13 UTF-16 offsets and warning ranges back to raw data', async () => {
+    const raw = '{\n  "🍀": }\n'
+    const source = `json\n${raw}`
+    let error: unknown
+    try {
+      await prepareMermaid(source)
+    } catch (caught) {
+      error = caught
+    }
+    const [diagnostic] = mermaidErrorToDiagnostics(error, Text.of(source.split('\n')))
+    expect(source.slice(diagnostic.from, diagnostic.to)).toBe('}')
+    const rawDoc = Text.of(raw.split('\n'))
+    const [warning] = mermaidWarningsToDiagnostics(
+      [
+        {
+          message: 'duplicate key',
+          range: { start: source.indexOf('"'), end: source.indexOf(':') }
+        }
+      ],
+      rawDoc,
+      5
+    )
+    expect(rawDoc.sliceString(warning.from, warning.to)).toBe('"🍀"')
+    expect(warning.severity).toBe('warning')
+  })
+
+  it('recognizes data, architecture and new v13 diagram headers', () => {
+    for (const kind of [
+      'json',
+      'json-beta',
+      'yaml',
+      'yaml-beta',
+      'architecture',
+      'treeview-beta'
+    ]) {
+      expect(detectDiagramKind(`${kind}\n`)).toBe(kind)
+    }
   })
 
   it('detects diagram kind across frontmatter and directives', () => {

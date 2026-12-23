@@ -51,7 +51,7 @@ describe('state model', () => {
     const d = parseStateDiagram(FIXTURES.descriptions)
     expect(d.states.get('Long')!.label).toBe('Long description here')
     expect(d.states.get('Short')!.descStmts).toHaveLength(2)
-    expect(d.states.get('Short')!.label).toBe('first line')
+    expect(d.states.get('Short')!.label).toBe('first line<br/>second line')
     expect(parseStateDiagram(FIXTURES.pseudoStates).states.get('if_state')!.type).toBe('choice')
     const n = parseStateDiagram(FIXTURES.notes)
     expect(n.notes.map((x) => [x.target, x.position, x.text])).toEqual([

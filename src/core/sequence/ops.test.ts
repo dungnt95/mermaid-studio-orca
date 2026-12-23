@@ -290,7 +290,7 @@ describe('gate', () => {
     const t = SEQ_FIXTURES.activations
     const out = await runSeqOp(t, ops.deleteStatement, { index: stmtIndex(t, 'Hello John') })
     expect(out.ok).toBe(false)
-    if (!out.ok) expect(out.error).toMatch(/inactive|activation/i)
+    if (!out.ok) expect(out.error).toMatch(/inactive|activation|not active/i)
   })
   it('rejects text Mermaid cannot parse', async () => {
     const t = SEQ_FIXTURES.basic

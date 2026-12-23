@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LayoutMode } from '../../../core/layout'
 import { shortcutKeys } from '../shortcuts'
 import type { PreviewLayoutSetting } from '../types'
@@ -24,7 +24,9 @@ const ELK_SUPPORTED_KINDS: Record<string, true> = {
   'stateDiagram-v2': true,
   classDiagram: true,
   'classDiagram-v2': true,
-  erDiagram: true
+  erDiagram: true,
+  architecture: true,
+  'architecture-beta': true
 }
 
 const ICON_STROKE = {
@@ -98,6 +100,15 @@ const ALL_OPTIONS: readonly LayoutOptionDef[] = [
   }
 ]
 
+const ARCHITECTURE_OPTIONS: readonly LayoutOptionDef[] = [
+  {
+    id: 'dagre',
+    title: 'Compass',
+    description: 'Place services according to their top, right, bottom and left ports.'
+  },
+  { ...ALL_OPTIONS[1], title: 'Balanced (ELK)' }
+]
+
 export function LayoutPicker({
   diagramKind,
   layout,
@@ -112,17 +123,21 @@ export function LayoutPicker({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
 
-  const setOpen = (next: boolean): void => {
-    if (controlledOpen === undefined) {
-      setInternalOpen(next)
-    }
-    onOpenChange?.(next)
-  }
+  const setOpen = useCallback(
+    (next: boolean): void => {
+      if (controlledOpen === undefined) setInternalOpen(next)
+      onOpenChange?.(next)
+    },
+    [controlledOpen, onOpenChange]
+  )
 
   const isFlow =
     diagramKind === 'flowchart' || diagramKind === 'flowchart-v2' || diagramKind === 'graph'
   const supported = Boolean(ELK_SUPPORTED_KINDS[diagramKind])
-  const options = ALL_OPTIONS
+  const options =
+    diagramKind === 'architecture' || diagramKind === 'architecture-beta'
+      ? ARCHITECTURE_OPTIONS
+      : ALL_OPTIONS
   const effectiveAutoLayout = frontmatterLayout ?? layout
   const currentChoice: AutoLayoutChoice = effectiveAutoLayout === 'elk' ? 'elk' : 'dagre'
   // In Manual, picking an engine re-applies that engine's auto layout to every node.
@@ -158,7 +173,7 @@ export function LayoutPicker({
       document.removeEventListener('pointerdown', onPointerDown)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [isOpen, supported])
+  }, [isOpen, supported, currentChoice, options, setOpen])
 
   if (!supported) {
     return null

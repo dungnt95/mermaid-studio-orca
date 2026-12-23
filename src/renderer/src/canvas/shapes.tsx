@@ -1,4 +1,29 @@
 import type { EdgeKind } from '../../../core/ops/types'
+import type { QuickAddSide } from './quickAdd'
+
+const arrowPaths: Record<QuickAddSide, string> = {
+  top: 'M6 9.5V2.5M3 5.5L6 2.5L9 5.5',
+  right: 'M2.5 6H9.5M6.5 3L9.5 6L6.5 9',
+  bottom: 'M6 2.5V9.5M3 6.5L6 9.5L9 6.5',
+  left: 'M9.5 6H2.5M5.5 3L2.5 6L5.5 9'
+}
+
+export function QuickAddArrow({ side }: { side: QuickAddSide }): React.JSX.Element {
+  return (
+    <svg
+      className="canvas-quick-add-arrow"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={arrowPaths[side]} />
+    </svg>
+  )
+}
 
 export function EdgeKindIcon({ kind }: { kind: EdgeKind }): React.JSX.Element {
   const isDotted = kind === 'dotted' || kind === 'dotted-arrow'

@@ -1,0 +1,22 @@
+{
+  "service": "atlas-api",
+  "version": "2.4.1",
+  "region": "us-west-2",
+  "deploy": {
+    "strategy": "rolling",
+    "replicas": 3,
+    "healthy": true
+  },
+  "resources": {
+    "cpu": "500m",
+    "memory": "1Gi"
+  },
+  "routes": [
+    "/api",
+    "/health"
+  ],
+  "observability": {
+    "logs": "info",
+    "tracing": true
+  }
+}

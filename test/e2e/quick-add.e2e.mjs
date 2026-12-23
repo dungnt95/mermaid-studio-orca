@@ -42,7 +42,7 @@ const fileText = (page) =>
 const nodeBox = (page, id) =>
   page.evaluate((id) => {
     const el = [...document.querySelectorAll('svg g.node, svg g.rough-node')].find((n) =>
-      n.id.includes(`-flowchart-${id}-`)
+      n.dataset.id === id
     )
     if (!el) return null
     const r = el.getBoundingClientRect()

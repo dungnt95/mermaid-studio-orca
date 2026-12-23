@@ -23,7 +23,8 @@ import {
   setSubgraphDirection,
   ungroupSubgraph
 } from '../../../core/ops/subgraph'
-import { locate, projectBoxWithPanzoom, type FlowDbLike, type LocateResult } from './adapter'
+import { locate, projectBoxWithPanzoom, type LocateResult } from './adapter'
+import type { ExtractedFlowDb } from '../../../core/flow'
 import type { CanvasOps } from './opRunner'
 import { positionsExtension, positionsField } from '../components/positionsField'
 import { Overlay } from './Overlay'
@@ -66,6 +67,39 @@ function mockRect(
   })
 }
 
+function locateFixture(
+  svg: SVGSVGElement,
+  vertices: string[],
+  edges: Array<{ id: string; start: string; end: string }>,
+  subgraphs: string[] = []
+): LocateResult {
+  const diagramId = svg.id
+  for (const id of vertices) {
+    const el = svg.querySelector(`[id^="${diagramId}-flowchart-${id}-"]`)
+    el?.setAttribute('data-id', id)
+  }
+  for (const id of subgraphs) {
+    svg.querySelector(`[id="${diagramId}-${id}"]`)?.setAttribute('data-id', id)
+  }
+  for (const path of Array.from(svg.querySelectorAll('.edgePaths path[data-id]'))) {
+    const group = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+    group.setAttribute('class', 'edge')
+    group.setAttribute('data-id', path.getAttribute('data-id')!)
+    path.parentNode!.insertBefore(group, path)
+    group.appendChild(path)
+  }
+  for (const label of svg.querySelectorAll('.edgeLabels .edgeLabel')) {
+    const id = label.querySelector('[data-id]')?.getAttribute('data-id')
+    if (id) label.setAttribute('data-id', id)
+  }
+  const db = {
+    vertexIds: vertices,
+    subgraphs: subgraphs.map((id) => ({ id })),
+    edges: edges.map((edge, index) => ({ ...edge, index }))
+  } as ExtractedFlowDb
+  return locate(svg, db, diagramId)
+}
+
 function buildFixture(opts?: {
   nodeARect?: { left: number; top: number; width: number; height: number }
 }): {
@@ -101,17 +135,11 @@ function buildFixture(opts?: {
   mockRect(edgePath, { left: 200, top: 138, width: 100, height: 8 })
   mockRect(edgeLabel, { left: 230, top: 126, width: 40, height: 18 })
 
-  const db: FlowDbLike = {
-    getVertices: () =>
-      new Map([
-        ['A', { id: 'A', domId: 'flowchart-A-0', text: 'Alpha' }],
-        ['B', { id: 'B', domId: 'flowchart-B-1', text: 'Beta' }]
-      ]),
-    getEdges: () => [{ id: 'L_A_B_0', start: 'A', end: 'B', text: 'go' }],
-    getSubGraphs: () => []
+  return {
+    container,
+    svg,
+    located: locateFixture(svg, ['A', 'B'], [{ id: 'L_A_B_0', start: 'A', end: 'B' }])
   }
-
-  return { container, svg, located: locate(svg, db, 'diag-1') }
 }
 
 function makeStubOps(): CanvasOps {
@@ -316,6 +344,116 @@ describe('Overlay.tsx', () => {
     const lockedBtn = mountHost!.querySelector('.canvas-mode-pill') as HTMLButtonElement
     expect(lockedBtn.disabled).toBe(true)
     expect(overlay.classList.contains('is-edit-mode')).toBe(false)
+  })
+
+  it('hides and restores a v13 SVG text label while editing', async () => {
+    const { located, rerender } = setupOverlay()
+    const node = located.nodes.get('A')!
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+    text.textContent = 'Alpha'
+    node.appendChild(text)
+    await rerender({ editMode: true })
+    const hit = mountHost!.querySelector('[data-node-id="A"]')!
+    await act(async () => {
+      hit.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(text.style.visibility).toBe('hidden')
+    const editor = mountHost!.querySelector('[role="textbox"][aria-label="Edit node label"]')!
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(text.style.visibility).toBe('')
+  })
+
+  it('commits drag in stored coordinates despite SVG normalization', async () => {
+    const { svg, rerender } = setupOverlay()
+    svg.setAttribute('data-studio-offset-x', '17.5')
+    svg.setAttribute('data-studio-offset-y', '23.25')
+    const path = svg.querySelector('.edgePaths path')!
+    Object.assign(path, {
+      getTotalLength: () => 100,
+      getPointAtLength: (n: number) => ({ x: 200 + n, y: 100 })
+    })
+    const marker = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    marker.setAttribute('class', 'marker')
+    Object.assign(marker, { getBBox: () => ({ x: 295, y: 95, width: 10, height: 10 }) })
+    path.parentElement!.appendChild(marker)
+    const onCommitNodeDrag = vi.fn()
+    await rerender({
+      editMode: true,
+      layoutMode: 'manual',
+      manualPositions: { A: { x: 96, y: 120 }, B: { x: 400, y: 120 } },
+      onCommitNodeDrag
+    })
+    const hit = mountHost!.querySelector('[data-node-id="A"]')!
+    await act(async () => {
+      hit.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, clientY: 100 })
+      )
+    })
+    await act(async () => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, clientX: 116, clientY: 100 })
+      )
+      expect(marker.getAttribute('transform')).toContain('rotate(')
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, clientX: 116, clientY: 100 })
+      )
+    })
+    expect(onCommitNodeDrag).toHaveBeenCalledWith('A', { x: 112, y: 120 })
+  })
+
+  it('commits resize in stored coordinates despite SVG normalization', async () => {
+    const { svg, rerender } = setupOverlay()
+    svg.setAttribute('data-studio-offset-x', '17.5')
+    svg.setAttribute('data-studio-offset-y', '23.25')
+    const onCommitNodeResize = vi.fn()
+    await rerender({
+      editMode: true,
+      layoutMode: 'manual',
+      manualPositions: { A: { x: 96, y: 120 }, B: { x: 400, y: 120 } },
+      onCommitNodeResize
+    })
+    await act(async () => {
+      ;(mountHost!.querySelector('[data-node-id="A"]') as HTMLElement).click()
+    })
+    const handle = mountHost!.querySelector('[data-resize-handle="r"]')!
+    await act(async () => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 100 })
+      )
+    })
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 116 }))
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 116 }))
+    })
+    expect(onCommitNodeResize).toHaveBeenCalledWith('A', { x: 104, y: 120, w: 96, h: 44 })
+  })
+
+  it('stores quick-add positions on the manual grid despite the SVG normalization offset', async () => {
+    const { svg, view, rerender } = setupOverlay()
+    svg.setAttribute('data-studio-offset-x', '17.5')
+    svg.setAttribute('data-studio-offset-y', '23.25')
+    const positions = { A: { x: 96, y: 120 }, B: { x: 400, y: 120 } }
+    view.setState(
+      EditorState.create({
+        doc: sampleText,
+        extensions: [history(), positionsExtension(positions)]
+      })
+    )
+    await rerender({ editMode: true, layoutMode: 'manual', manualPositions: positions })
+    await act(async () => {
+      ;(mountHost!.querySelector('[data-node-id="A"]') as HTMLElement).click()
+    })
+    await act(async () => {
+      ;(
+        mountHost!.querySelector('button[aria-label="Add node after A"]') as HTMLButtonElement
+      ).click()
+    })
+    const added = view.state.field(positionsField).N1
+    expect(added).toBeDefined()
+    expect(added.x % 8).toBe(0)
+    expect(added.y % 8).toBe(0)
   })
 
   it('supports WYSIWYG in-box label edit (dblclick/Enter commit, Esc cancel, rich HTML, Shift+Enter, unchanged no-op)', async () => {
@@ -920,22 +1058,13 @@ describe('Overlay.tsx', () => {
       width: 100,
       height: 44
     })
-    const nextDb: FlowDbLike = {
-      getVertices: () =>
-        new Map([
-          ['A', { id: 'A', domId: 'flowchart-A-0', text: 'Say &quot;Hi&quot;' }],
-          ['B', { id: 'B', domId: 'flowchart-B-1', text: 'Beta' }],
-          ['N1', { id: 'N1', domId: 'flowchart-N1-2', text: 'New node' }]
-        ]),
-      getEdges: () => [],
-      getSubGraphs: () => []
-    }
+    const nextLocated = locateFixture(nextSvg, ['A', 'B', 'N1'], [])
     document.body.appendChild(nextContainer)
     await rerender({
       text: view.state.doc.toString(),
       svgRoot: nextSvg,
       containerEl: nextContainer,
-      located: locate(nextSvg, nextDb, 'diag-2'),
+      located: nextLocated,
       editMode: true,
       ops: realOps
     })
@@ -1118,10 +1247,10 @@ describe('Overlay.tsx', () => {
     })
   })
 
-  it('verifies duplicateNode with @{...} + class statement parses in mermaid@12.3.0 and documents ::: after @{...} parse error', async () => {
+  it('verifies duplicateNode with @{...} + class statement and rejects ::: after @{...}', async () => {
     const invalidSrc =
       'flowchart LR\n  A@{ shape: diamond, label: "Check" }:::warn\n  classDef warn fill:#fff3cd\n'
-    await expect(extractDb(invalidSrc)).rejects.toThrow(/STYLE_SEPARATOR/)
+    await expect(extractDb(invalidSrc)).rejects.toThrow(/:::/)
 
     const src =
       'flowchart LR\n  A@{ shape: diamond, label: "Check" }\n  class A warn\n  classDef warn fill:#fff3cd\n'
@@ -1226,16 +1355,12 @@ describe('Overlay.tsx', () => {
     const t1 = { x: 0, y: 0, scale: 2 }
     applyTransformMocks(t1)
 
-    const db: FlowDbLike = {
-      getVertices: () =>
-        new Map([
-          ['A', { id: 'A', domId: 'flowchart-A-0', text: 'Alpha' }],
-          ['B', { id: 'B', domId: 'flowchart-B-1', text: 'Beta' }]
-        ]),
-      getEdges: () => [{ id: 'L_A_B_0', start: 'A', end: 'B', text: 'go' }],
-      getSubGraphs: () => [{ id: 'sg1', title: 'Group', nodes: ['A'] }]
-    }
-    const located = locate(svg, db, 'diag-zoom')
+    const located = locateFixture(
+      svg,
+      ['A', 'B'],
+      [{ id: 'L_A_B_0', start: 'A', end: 'B' }],
+      ['sg1']
+    )
     const zoomText = 'flowchart LR\n  subgraph sg1 [Group]\n    A[Alpha] -->|go| B[Beta]\n  end\n'
 
     const cmHost = document.createElement('div')
@@ -1475,19 +1600,12 @@ describe('Overlay.tsx', () => {
     mockRect(svg.querySelector('#diag-sg-L_A_B_0')!, { left: 160, top: 108, width: 60, height: 4 })
     mockRect(svg.querySelector('.edgeLabel')!, { left: 172, top: 100, width: 36, height: 20 })
 
-    const db: FlowDbLike = {
-      getVertices: () =>
-        new Map([
-          ['A', { id: 'A', domId: 'flowchart-A-0', text: 'A' }],
-          ['B', { id: 'B', domId: 'flowchart-B-1', text: 'B' }]
-        ]),
-      getEdges: () => [{ id: 'L_A_B_0', start: 'A', end: 'B', text: 'go' }],
-      getSubGraphs: () => [
-        { id: 'Inner', title: 'Inner', nodes: ['A', 'B'] },
-        { id: 'Outer', title: 'Outer', nodes: ['Inner'] }
-      ]
-    }
-    const located = locate(svg, db, 'diag-sg')
+    const located = locateFixture(
+      svg,
+      ['A', 'B'],
+      [{ id: 'L_A_B_0', start: 'A', end: 'B' }],
+      ['Inner', 'Outer']
+    )
     const sgText =
       'flowchart LR\n  subgraph Outer\n    subgraph Inner\n      A -->|go| B\n    end\n  end\n'
     const cmHost = document.createElement('div')

@@ -6,12 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent
 } from 'react'
-import {
-  assumeMermaidInitialized,
-  compareModelWithDb,
-  loadDb,
-  type DbData
-} from '../../../../core/state/gate'
+import { compareModelWithDb, loadDb, type DbData } from '../../../../core/state/gate'
 import {
   labelToPlain,
   parseStateDiagram,
@@ -32,9 +27,6 @@ import { ToolbarTooltips } from '../toolbar/Tooltip'
 import '../canvas.css'
 import '../toolbar/toolbar-menus.css'
 import './state.css'
-
-// Mermaid is initialized by the render queue before an overlay can exist.
-assumeMermaidInitialized()
 
 type HandleSide = 'top' | 'right' | 'bottom' | 'left'
 
@@ -446,20 +438,29 @@ export function StateOverlay(props: DiagramOverlayProps): React.JSX.Element | nu
   // Hide the rendered label while the editor covers it.
   useEffect(() => {
     if (!inline || !location) return
-    let el: Element | null = null
+    let elements: Element[] = []
     if (inline.kind === 'state') {
       const r = location.states.get(String(inline.key))?.el
-      el = r?.querySelector('.cluster-label, .label, foreignObject') ?? null
+      if (r)
+        elements = Array.from(r.querySelectorAll('.cluster-label, .label, foreignObject, text'))
     } else if (inline.kind === 'transition') {
-      el = location.transitions.get(Number(inline.key))?.label ?? null
+      const label = location.transitions.get(Number(inline.key))?.label
+      if (label) elements = [label]
     } else {
-      el = location.notes.get(Number(inline.key))?.querySelector('.label') ?? null
+      const note = location.notes.get(Number(inline.key))
+      if (note) elements = Array.from(note.querySelectorAll('.label, text'))
     }
-    if (!(el instanceof SVGElement || el instanceof HTMLElement)) return
-    const prev = el.style.visibility
-    el.style.visibility = 'hidden'
+    const hidden = elements.filter(
+      (el): el is SVGElement | HTMLElement => el instanceof SVGElement || el instanceof HTMLElement
+    )
+    const previous = hidden.map((el) => el.style.visibility)
+    hidden.forEach((el) => {
+      el.style.visibility = 'hidden'
+    })
     return () => {
-      el.style.visibility = prev
+      hidden.forEach((el, index) => {
+        el.style.visibility = previous[index]
+      })
     }
   }, [inline, location])
 

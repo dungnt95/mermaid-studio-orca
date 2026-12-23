@@ -1,11 +1,11 @@
 # Interactive Canvas Overlay (`src/renderer/src/canvas/`)
 
-Self-contained visual flowchart editor overlay for Mermaid Studio. Renders on top of the native `mermaid@12.3.0` SVG preview inside `PreviewPane` and dispatches all mutations as atomic CodeMirror transactions verified by `verifyOp`.
+Canvas overlays sit above the Mermaid 13.0.0 SVG in `PreviewPane`. Visual edits use verified patches and share CodeMirror's undo history with typing. `diagramEditors.tsx` registers the editors for sequence, state, mindmap and architecture diagrams, plus the read-only JSON/YAML visualizer.
 
 ## Modules
 
 - **`adapter.ts`** — Production SVG DOM adapter:
-  - `locate(svgRoot, db, diagramId?)`: Map-based lookup over `[id]` (excluding `<defs>`) and `path[data-id]` / `.edgeLabel [data-id]`. Returns `nodes`, `edges`, `edgesByIndex`, `edgeLabels`, `edgeLabelsByIndex`, `clusters`, and `unlocated`.
+  - `locate(svgRoot, db)`: maps `data-id` and `data-ast` groups to source nodes, edge paths, edge labels and clusters outside `<defs>`.
   - `bbox(el, container)`: Returns `{ x, y, width, height, cx, cy }` in `container` (`.preview-viewport`) coordinates. Because `@panzoom/panzoom` transforms `.preview-stage` inside `.preview-viewport`, `getBoundingClientRect()` already reflects the active panzoom transform.
   - `projectBoxWithPanzoom(localBox, viewportSize, transform)`: Pure helper for projecting stage-local boxes under `scale(s) translate(x, y)`.
   - `computeAnchorPanDelta(beforeCenter, afterCenter, scale)`: Computes `(dx, dy)` to pass to `panzoom.pan(pan.x + dx, pan.y + dy)` so an anchored node stays at the same screen center after an op re-render.
@@ -34,12 +34,12 @@ Self-contained visual flowchart editor overlay for Mermaid Studio. Renders on to
   - `ShapeSidebar.tsx` (Figma node 4:22: Rectangle, Rounded, Diamond, Circle, More shapes | Text Block | Add subgraph; single-colour `toolbar-icons/*.svg` painted as CSS masks so they follow the theme): left floating add toolbar (Edit mode only) from `shapeCatalog`; click adds a node (Manual: at viewport center), drag-and-drop onto the canvas adds it at the drop point in Manual layout.
   - Marquee + group move (`groupMove.ts`): pointer-down on EMPTY canvas draws a marquee (nodes: intersect; subgraphs: fully inside; Shift/Cmd/Ctrl adds; Space+drag and wheel still pan). A multi-selection shows an outline per item plus ONE bounding box with 4 corner handles. Dragging any selected node moves the whole selection live (snapped by the dragged node's offset; Alt = free) and commits through `onCommitNodesMove(ids, {dx, dy})` as ONE undo step. In Manual, dragging a subgraph's title/border (or a selected subgraph) moves all nested members; the cluster re-fits on drop. In Auto, dragging a multi-selection first switches to Manual seeded from the rendered positions (Cmd+Z undoes the move, a second Cmd+Z returns to Auto with the previously stored positions intact). Arrows nudge the selection by the grid (8; Shift = 32) in Manual; Cmd/Ctrl+A selects all nodes; Esc clears.
   - The rendered SVG and its ancestors are `overflow: visible` so Manual drags are never clipped.
-  - Node resize (`resizeMath.ts`): a single selected node shows 4 corner squares + invisible edge zones (below the quick-add/connect handles). Corner = opposite corner anchored, edge = one dimension, moving edges snap to the 8px grid, Shift keeps the aspect (circles always), Alt resizes from the centre; live DOM preview, ONE undo step on release (`onCommitNodeResize`; Auto first switches to Manual). The size is stored as optional `w`/`h` next to `x`/`y` of the node in the `%% studio-layout` comment (Mermaid 12.3 ignores `@{ w, h }` on regular shapes), applied by `studioFixed.applyCustomSize` (native shape growth + label wrap, else the non-label shape is scaled and edge clipping follows). Other viewers show the default size. Toolbar "Reset size" drops `w`/`h`.
+  - Node resize (`resizeMath.ts`): drag a corner or edge, Shift to preserve aspect, Alt to resize from the centre. One undo step covers the resize and any switch to Manual. `studioFixed` applies stored `w`/`h` to layout boxes; `resizeLabels` shrinks outlines and wraps plain SVG text, requesting another layout if needed. Reset size removes only the dimensions from the `%% studio-layout` comment.
   - Floating macOS-style contextual toolbar (node: shape menu (`shapeCatalog.ts`, Figma icons), fill/border/text-color swatch menus, delete; edge: kind picker, label edit, delete).
   - Viewport anchoring across re-renders via `onPanBy`.
   - `Alt+↑` / `Alt+↓` hooks into optional `ops.moveStatement` (button remains disabled/hidden until `moveStatement` is added to `src/core/ops`).
 
-## Integration API (Phase B)
+## Integration API
 
 ### 1. In `EditorPane.tsx`
 
@@ -49,13 +49,15 @@ Self-contained visual flowchart editor overlay for Mermaid Studio. Renders on to
 
 ### 2. In `PreviewPane.tsx`
 
-- After `mermaid.render(renderId, text)`, obtain `db` from `mermaid.mermaidAPI.getDiagramFromText(text)` and run `locate(svgEl, db, svgEl.getAttribute('id') ?? undefined)`.
+- `renderMermaid` serializes draws to isolate manual positions. After mounting the SVG, bind interactions. For flowcharts run `locate(svgEl, await extractDb(text))`; all gates use `prepareMermaid` as the parser boundary.
+- For JSON and YAML, only the renderer and parser see the synthetic header. Resolve selections against the original source, never the interaction plugin's folded copy. For architecture, map ports and labels using `data-ast` and validate proposed edits with `runArchOp`.
 - Track current panzoom `{ x, y, scale }` in state (`panzoomTransform`) from `panzoomchange` / `panzoompan` events.
 - Pass `onPanBy={(dx, dy) => { const p = pzRef.current?.getPan(); if (p) pzRef.current?.pan(p.x + dx, p.y + dy, { animate: false }) }}`.
 - Render `<Overlay ... />` as a child of `.preview-viewport` (sibling of `.preview-stage`), passing `viewportRef.current` as `containerEl` and `spacePressed` as `spacePanning`.
 
 ### 3. In `PluginApp.tsx`
 
-- Pass `ops` (from `src/core/ops`), `editorView`, `selection`, `onSelectionChange`, and `readOnlyReason` (e.g. non-flowchart diagram or `compareModel(model, db).ok === false`).
+- Standalone files keep their original line endings in the host. CodeMirror, diagram parsers and overlays share one LF-normalized source. Markdown offsets are relative to the selected Mermaid fence.
+- For flowcharts, pass `editorView`, `selection`, `onSelectionChange`, and `readOnlyReason` (e.g. `compareModel(model, db).ok === false`). Other diagram editors own their selection and receive `cursorOffset` and `onRevealInCode`.
 - On canvas `selection` change, compute `selectionToRanges(model, selection, { statements })` and call `editorRef.current?.highlightRanges(ranges)`.
 - On editor cursor change, compute `rangeToSelection(model, pos, statements)` and update canvas selection.

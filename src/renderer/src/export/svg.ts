@@ -64,6 +64,7 @@ function parsePositiveLength(raw: string | null): number | null {
 export function normalizeSvg(svgEl: SVGSVGElement): string {
   const dims = getSvgDimensions(svgEl)
   const clone = svgEl.cloneNode(true) as SVGSVGElement
+  clone.querySelector('.data-overlay-selected')?.classList.remove('data-overlay-selected')
 
   for (const el of [clone, ...Array.from(clone.querySelectorAll('*'))]) {
     const xmlnsAttr = el.getAttributeNode('xmlns')

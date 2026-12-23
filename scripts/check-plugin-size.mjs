@@ -1,8 +1,8 @@
-// Measures what Orca installs (git-tracked files + the freshly built editor/) against its limits:
+// Include new source and generated files even before staging a release commit.
 // <= 2000 files, <= 50 MiB total, <= 16 MiB per script, <= 1 MiB per .ts/.tsx.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { dirname, extname, join, relative, resolve } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -11,17 +11,12 @@ const LIMITS = { files: 2000, total: 50 * MiB, script: 16 * MiB, ts: 1 * MiB }
 const SCRIPT_EXT = new Set(['.js', '.mjs', '.cjs'])
 const TS_EXT = new Set(['.ts', '.tsx'])
 
-const files = new Set(
-  execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
-)
-function walk(dir) {
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name)
-    if (statSync(p).isDirectory()) walk(p)
-    else files.add(relative(root, p))
-  }
-}
-if (existsSync(join(root, 'editor'))) walk(join(root, 'editor'))
+const trackedFiles = (args) =>
+  execFileSync('git', ['ls-files', '-z', ...args], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean)
+const files = new Set([
+  ...trackedFiles([]),
+  ...trackedFiles(['--others', '--exclude-standard', '--', 'src', 'editor', 'test', 'scripts', '.smoke', 'icon*.png'])
+])
 
 const sized = []
 for (const f of files) {

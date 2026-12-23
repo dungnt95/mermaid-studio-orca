@@ -70,6 +70,15 @@ describe('rename / labels', () => {
     expect(out).toContain('Still : one<br/>two')
   })
 
+  it('replaces and clears all rendered descriptions without duplicating them', async () => {
+    const text = 'stateDiagram-v2\n    A : first\n    A : second\n'
+    const renamed = await apply(text, o.renameState, { id: 'A', label: 'new\nlabel' })
+    expect((await snapshotFromText(renamed)).states.A.label).toBe('new<br>label')
+    expect(renamed).not.toContain('second')
+    const cleared = await apply(text, o.renameState, { id: 'A', label: '' })
+    expect((await snapshotFromText(cleared)).states.A.label).toBe('A')
+  })
+
   it('sets, replaces and clears transition labels (also inside composites)', async () => {
     expect(await apply(BASE, o.setTransitionLabel, { index: 0, label: 'boot' })).toBe(
       BASE.replace('[*] --> Still', '[*] --> Still : boot')
@@ -336,7 +345,10 @@ describe('gate', () => {
 
 describe('type vs description', () => {
   it('refuses a pseudo-state type on a described state', () => {
-    const r = o.setStateType(parseStateDiagram('stateDiagram-v2\n    A : desc\n    A --> B\n'), { id: 'A', type: 'choice' })
+    const r = o.setStateType(parseStateDiagram('stateDiagram-v2\n    A : desc\n    A --> B\n'), {
+      id: 'A',
+      type: 'choice'
+    })
     expect(r.ok).toBe(false)
   })
 })

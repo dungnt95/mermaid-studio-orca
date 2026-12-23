@@ -9,6 +9,8 @@ interface MermaidStreamState {
   inAttrBlock: boolean
   inPipeLabel: boolean
   inStyleLine: boolean
+  dataKind: 'json' | 'yaml' | null
+  diagramStarted: boolean
   expectClassName: boolean
   inlineEdgeTarget: '-->' | '.->' | '==>' | null
 }
@@ -42,7 +44,38 @@ const DIAGRAM_HEADERS: Record<string, true> = {
   kanban: true,
   'architecture-beta': true,
   zenuml: true,
-  'radar-beta': true
+  'radar-beta': true,
+  radar: true,
+  architecture: true,
+  json: true,
+  'json-beta': true,
+  yaml: true,
+  'yaml-beta': true,
+  sankey: true,
+  xychart: true,
+  block: true,
+  packet: true,
+  treeview: true,
+  'treeview-beta': true,
+  treemap: true,
+  'treemap-beta': true,
+  venn: true,
+  'venn-beta': true,
+  wardley: true,
+  'wardley-beta': true,
+  ishikawa: true,
+  'ishikawa-beta': true,
+  cynefin: true,
+  'cynefin-beta': true,
+  eventmodeling: true,
+  'eventmodeling-beta': true,
+  railroad: true,
+  'railroad-beta': true,
+  usecase: true,
+  'usecase-beta': true,
+  agentflow: true,
+  'agentflow-beta': true,
+  info: true
 }
 
 const DIRECTIONS: Record<string, true> = {
@@ -94,11 +127,15 @@ const KEYWORDS: Record<string, true> = {
   state: true,
   namespace: true,
   link: true,
-  over: true
+  over: true,
+  group: true,
+  service: true,
+  junction: true,
+  in: true
 }
 
 const ARROW_RE =
-  /^(?:<<-->>|<<->>|<-.->|<-->|<==>|-.->|-.-|==>|===|-->|---|o--o|x--x|--o|--x|~~~|-->>|->>|-x|-\)|--\)|<\|--|--\|>|\*--|--\*|o--|\.\.>|\.\.\|>|<\.\.|<\|\.\.|\|\|--o\{|\}o--\|\||\|\|--\|\{|\}\|\|--\|\||\|\|--\|\||\|o--o\||->|<-)/
+  /^(?:<<-->>|<<->>|<-.->|<-->|<==>|-.->|-.-|==>|===|-->>|-->|---|o--o|x--x|--o|--x|~~~|->>|-x|-\)|--\)|<\|--|--\|>|\*--|--\*|o--|\.\.>|\.\.\|>|<\.\.|<\|\.\.|\|\|--o\{|\}o--\|\||\|\|--\|\{|\}\|\|--\|\||\|\|--\|\||\|o--o\||<--|--|->|<-)/
 
 const BRACKET_RE =
   /^(?:\(\(\(|\)\)\)|\[\[|\]\]|\(\(|\)\)|\[\(|\]\)|\{\{|\}\}|\[\/|\/\]|\[\\|\\\]|\[|\]|\(|\)|\{|\})/
@@ -120,6 +157,34 @@ function readQuoted(stream: StringStream, quote: '"' | "'"): string {
   }
   return 'string'
 }
+
+function tokenizeData(stream: StringStream, kind: 'json' | 'yaml'): string | null {
+  if (stream.eatSpace()) return null
+  if (kind === 'yaml' && stream.match(/^#.*/)) return 'lineComment'
+  if (stream.match(/^"(?:\\.|[^"\\])*"(?=\s*:)/)) return 'propertyName'
+  if (kind === 'yaml' && stream.match(/^'(?:''|[^'])*'(?=\s*:)/)) return 'propertyName'
+  if (kind === 'yaml' && stream.match(/^[^\s[\]{},:#][^:[\]{},#]*?(?=\s*:\s|:$)/)) {
+    return 'propertyName'
+  }
+  const ch = stream.peek()
+  if (ch === '"' || (kind === 'yaml' && ch === "'")) return readQuoted(stream, ch)
+  if (stream.match(/^(?:true|false|null)\b/)) return 'bool'
+  if (stream.match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?\b/)) return 'number'
+  if (stream.match(/^[[\]{}]/)) return 'bracket'
+  if (stream.match(/^[:,-]/)) return 'punctuation'
+  stream.match(/^[^\s[\]{},:#"']+/) || stream.next()
+  return kind === 'yaml' ? 'string' : null
+}
+
+const jsonStreamLanguage = StreamLanguage.define({
+  name: 'json-data',
+  token: (stream) => tokenizeData(stream, 'json')
+})
+
+const yamlStreamLanguage = StreamLanguage.define({
+  name: 'yaml-data',
+  token: (stream) => tokenizeData(stream, 'yaml')
+})
 
 function tokenizeFrontmatter(stream: StringStream, state: MermaidStreamState): string | null {
   if (stream.sol() && stream.match(/^---\s*$/)) {
@@ -192,6 +257,8 @@ export const mermaidStreamLanguage = StreamLanguage.define<MermaidStreamState>({
     inAttrBlock: false,
     inPipeLabel: false,
     inStyleLine: false,
+    dataKind: null,
+    diagramStarted: false,
     expectClassName: false,
     inlineEdgeTarget: null
   }),
@@ -219,6 +286,8 @@ export const mermaidStreamLanguage = StreamLanguage.define<MermaidStreamState>({
     if (state.inFrontmatter) {
       return tokenizeFrontmatter(stream, state)
     }
+
+    if (state.dataKind) return tokenizeData(stream, state.dataKind)
 
     if (state.inDirective) {
       return tokenizeDirective(stream, state)
@@ -319,6 +388,9 @@ export const mermaidStreamLanguage = StreamLanguage.define<MermaidStreamState>({
       return 'operator'
     }
 
+    // Architecture ports and group-edge markers.
+    if (stream.match(/^(?::[LRTB]\b|[LRTB](?=:)|\{group\})/)) return 'atom'
+
     // Arrows & connectors
     if (stream.match(ARROW_RE)) {
       return 'operator'
@@ -349,7 +421,13 @@ export const mermaidStreamLanguage = StreamLanguage.define<MermaidStreamState>({
     const wordMatch = stream.match(/^[A-Za-z_][\w-]*/)
     if (wordMatch && Array.isArray(wordMatch)) {
       const word = wordMatch[0]
-      if (Object.hasOwn(DIAGRAM_HEADERS, word)) return 'definitionKeyword'
+      if (Object.hasOwn(DIAGRAM_HEADERS, word)) {
+        if (!state.diagramStarted && /^(?:json|yaml)(?:-beta)?$/.test(word)) {
+          state.dataKind = word.startsWith('json') ? 'json' : 'yaml'
+        }
+        state.diagramStarted = true
+        return 'definitionKeyword'
+      }
       if (Object.hasOwn(DIRECTIONS, word)) return 'atom'
       if (Object.hasOwn(KEYWORDS, word)) {
         if (Object.hasOwn(STYLE_KEYWORDS, word)) {
@@ -385,6 +463,12 @@ export const mermaidHighlightStyle = HighlightStyle.define([
   { tag: tags.variableName, class: 'cm-mm-node' }
 ])
 
-export function mermaidLanguage(): LanguageSupport {
-  return new LanguageSupport(mermaidStreamLanguage)
+export function mermaidLanguage(dataKind?: 'json' | 'yaml'): LanguageSupport {
+  return new LanguageSupport(
+    dataKind === 'json'
+      ? jsonStreamLanguage
+      : dataKind === 'yaml'
+        ? yamlStreamLanguage
+        : mermaidStreamLanguage
+  )
 }

@@ -5,7 +5,7 @@ describe('writeDiagramStyle', () => {
   it('prepends frontmatter when missing', () => {
     expect(
       writeDiagramStyle('flowchart LR\n  A-->B\n', { theme: 'forest', look: 'handDrawn' })
-    ).toBe('---\nconfig:\n  theme: forest\n  look: handDrawn\n---\nflowchart LR\n  A-->B\n')
+    ).toBe('---\nconfig:\n  theme: forest\n  handDrawn: true\n---\nflowchart LR\n  A-->B\n')
   })
 
   it('adds a config block and preserves other keys', () => {
@@ -18,7 +18,7 @@ describe('writeDiagramStyle', () => {
     const src =
       '---\nconfig:\n  theme: dark\n  flowchart:\n    curve: basis\n  layout: dagre\ntitle: X\n---\nflowchart LR\n'
     expect(writeDiagramStyle(src, { theme: 'forest', look: 'handDrawn' })).toBe(
-      '---\nconfig:\n  theme: forest\n  flowchart:\n    curve: basis\n  layout: dagre\n  look: handDrawn\ntitle: X\n---\nflowchart LR\n'
+      '---\nconfig:\n  theme: forest\n  flowchart:\n    curve: basis\n  layout: dagre\n  handDrawn: true\ntitle: X\n---\nflowchart LR\n'
     )
   })
 
@@ -62,6 +62,25 @@ describe('writeDiagramStyle', () => {
     const src = '---\nconfig:\n  theme: dark\n  look: handDrawn\n---\nflowchart LR\n'
     expect(writeDiagramStyle(src, { look: 'classic' })).toBe(
       '---\nconfig:\n  theme: dark\n  look: classic\n---\nflowchart LR\n'
+    )
+  })
+
+  it('migrates the legacy look when changing style and honors explicit handDrawn', () => {
+    const legacy =
+      '---\nconfig:\n  look: handDrawn\n  flowchart:\n    curve: basis\n---\nflowchart LR\n'
+    expect(readDiagramStyle(legacy).look).toBe('handDrawn')
+    expect(writeDiagramStyle(legacy, { look: 'handDrawn' })).toBe(
+      '---\nconfig:\n  flowchart:\n    curve: basis\n  handDrawn: true\n---\nflowchart LR\n'
+    )
+    expect(writeDiagramStyle(legacy, { look: null })).toBe(
+      '---\nconfig:\n  flowchart:\n    curve: basis\n---\nflowchart LR\n'
+    )
+    expect(
+      readDiagramStyle('---\nconfig:\n  handDrawn: false\n  look: handDrawn\n---\nflowchart LR\n')
+        .look
+    ).toBeNull()
+    expect(readDiagramStyle('---\nconfig:\n  handDrawn: true\n---\nflowchart LR\n').look).toBe(
+      'handDrawn'
     )
   })
 
@@ -123,6 +142,17 @@ describe('readConfigLayoutFrontmatter', () => {
     ).toBe('dagre')
     expect(
       readConfigLayoutFrontmatter('---\nconfig:\n  theme: dark\n---\nflowchart LR\n')
+    ).toBeNull()
+    expect(
+      readConfigLayoutFrontmatter('---\nconfig:\n  layout: layered\n---\nflowchart LR\n')
+    ).toBe('dagre')
+    expect(
+      readConfigLayoutFrontmatter('---\nconfig:\n  layout: compass\n---\narchitecture\n')
+    ).toBe('dagre')
+    expect(
+      readConfigLayoutFrontmatter(
+        '---\nconfig:\n  flowchart:\n    layout: elk\n---\nflowchart LR\n'
+      )
     ).toBeNull()
   })
 })
