@@ -4,7 +4,16 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { applyPatches } from '../patch'
 import { extractMindmapTree } from './gate'
 import { MINDMAP_SHAPES, parseMindmap, type MindmapShape } from './model'
-import { addChild, addSibling, deleteNode, moveNode, moveSibling, setShape, setText } from './ops'
+import {
+  addChild,
+  addRoot,
+  addSibling,
+  deleteNode,
+  moveNode,
+  moveSibling,
+  setShape,
+  setText
+} from './ops'
 import type { MindmapModel } from './model'
 import type { MindmapOpResult } from './ops'
 import { runMindmapOp } from './run'
@@ -76,6 +85,46 @@ function parse(src: string): MindmapModel {
   if (!r.ok) throw new Error(r.reason)
   return r.model
 }
+
+describe('addRoot', () => {
+  it('inserts a root on bare mindmap with trailing newline', async () => {
+    const out = await runMindmapOp('mindmap\n', (m) => addRoot(m))
+    expect(out.ok, out.ok ? '' : out.error).toBe(true)
+    if (!out.ok) return
+    expect(out.nextText).toBe('mindmap\n  Central Topic\n')
+    expect(out.select).toBe(0)
+  })
+
+  it('handles bare mindmap without trailing newline and CRLF', async () => {
+    expect(await apply('mindmap', (m) => addRoot(m))).toBe('mindmap\n  Central Topic')
+    expect(await apply('mindmap\r\n', (m) => addRoot(m))).toBe('mindmap\r\n  Central Topic\r\n')
+  })
+
+  it('preserves comments and supports custom text/shape', async () => {
+    expect(await apply('%% header\nmindmap\n', (m) => addRoot(m))).toBe(
+      '%% header\nmindmap\n  Central Topic\n'
+    )
+    expect(await apply('mindmap\n%% note\n', (m) => addRoot(m))).toBe(
+      'mindmap\n  Central Topic\n%% note\n'
+    )
+    expect(await apply('mindmap\n', (m) => addRoot(m, { text: 'Roadmap', shape: 'rounded' }))).toBe(
+      'mindmap\n  (Roadmap)\n'
+    )
+  })
+
+  it('rejects when a root already exists and allows adding a child after addRoot', async () => {
+    expect(addRoot(parse(BASE)).ok).toBe(false)
+    const rootRes = await runMindmapOp('mindmap\n', (m) => addRoot(m, { text: 'Plan' }))
+    expect(rootRes.ok, rootRes.ok ? '' : rootRes.error).toBe(true)
+    if (!rootRes.ok) return
+    const childRes = await runMindmapOp(rootRes.nextText, (m) =>
+      addChild(m, { index: rootRes.select ?? 0, text: 'Phase 1' })
+    )
+    expect(childRes.ok, childRes.ok ? '' : childRes.error).toBe(true)
+    if (!childRes.ok) return
+    expect(childRes.nextText).toBe('mindmap\n  Plan\n    Phase 1\n')
+  })
+})
 
 describe('addChild / addSibling', () => {
   it('appends after the last descendant using the file indentation', async () => {
@@ -312,7 +361,7 @@ describe('gate', () => {
     const out = await runMindmapOp(BASE, (m) => ({
       ok: true,
       patches: [{ from: m.nodes[1].textFrom, to: m.nodes[1].textTo, insert: 'a[' }],
-      expect: (t) => t
+      expect: (t) => t!
     }))
     expect(out.ok).toBe(false)
     if (!out.ok) expect(out.error).toMatch(/Mermaid rejected|unexpectedly/)
@@ -323,7 +372,7 @@ describe('gate', () => {
       ok: true,
       // Promise a rename but actually re-parent `a2` under `b` by dedenting it.
       patches: [{ from: m.nodes[3].lineStart, to: m.nodes[3].headFrom, insert: '    ' }],
-      expect: (t) => t
+      expect: (t) => t!
     }))
     expect(out.ok).toBe(false)
     if (!out.ok) expect(out.error).toMatch(/unexpectedly/)

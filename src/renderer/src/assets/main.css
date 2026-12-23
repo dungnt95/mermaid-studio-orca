@@ -832,6 +832,78 @@ html.dark .preview-pane[data-canvas-theme='light'] {
 }
 
 /* Empty State */
+.diagram-starter {
+  flex: 1;
+  display: flex;
+  container-type: inline-size;
+  overflow: auto;
+  padding: 20px;
+  background: var(--bg-canvas);
+  text-align: center;
+}
+
+.diagram-starter > div {
+  width: min(100%, 430px);
+  margin: auto;
+}
+
+.diagram-starter h2 {
+  font-size: 20px;
+  letter-spacing: -0.025em;
+}
+
+.diagram-starter p {
+  margin: 8px 0 22px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.starter-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr));
+  gap: 10px;
+}
+
+.starter-options button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font: 500 13px var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.starter-options svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.starter-options button:hover,
+.starter-options button:focus-visible {
+  background: var(--bg-selected);
+  border-color: var(--accent);
+}
+
+@container (max-width: 377px) {
+  .diagram-starter p {
+    margin: 6px 0 14px;
+  }
+
+  .starter-options {
+    gap: 6px;
+  }
+
+  .starter-options button {
+    padding: 10px 14px;
+  }
+}
+
 .empty-state {
   flex: 1;
   display: flex;

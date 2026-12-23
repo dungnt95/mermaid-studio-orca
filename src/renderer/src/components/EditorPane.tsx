@@ -169,7 +169,12 @@ export function EditorPane({
           return []
         }
         const wrapped = kind ? wrapDataDocument(raw, kind) : null
-        const source = wrapped?.mermaidSource ?? raw
+        const rawSource = wrapped?.mermaidSource ?? raw
+        // Mermaid's mindmap parser needs a trailing newline for a header-only `mindmap`.
+        const source =
+          !kind && /^\s*mindmap\s*$/.test(rawSource) && !rawSource.endsWith('\n')
+            ? `${rawSource}\n`
+            : rawSource
         try {
           const result = await prepareMermaid(source)
           if (view.state.doc === doc && dataKindRef.current === kind) onLintRef.current(null)

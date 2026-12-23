@@ -15,7 +15,7 @@ import {
 } from './model'
 import type { MindmapTree } from './gate'
 
-export type TreeExpectation = (before: MindmapTree) => MindmapTree
+export type TreeExpectation = (before: MindmapTree | null) => MindmapTree
 
 export type MindmapOpResult =
   | {
@@ -31,6 +31,7 @@ const fail = (reason: string): MindmapOpResult => ({ ok: false, reason })
 const noop = (reason: string): MindmapOpResult => ({ ok: false, reason, noop: true })
 
 export const DEFAULT_NODE_TEXT = 'New node'
+export const DEFAULT_ROOT_TEXT = 'Central Topic'
 
 /* ----------------------------------------------------------------------------- text encoding */
 
@@ -130,14 +131,19 @@ function insertLines(
 /* A tree expectation helper set. */
 const clone = (t: MindmapTree): MindmapTree => structuredClone(t)
 
+function requireBefore(before: MindmapTree | null): MindmapTree {
+  if (!before) throw new Error('Expected a non-empty mindmap before this op.')
+  return before
+}
+
 function preorder(t: MindmapTree, out: MindmapTree[] = []): MindmapTree[] {
   out.push(t)
   for (const c of t.children) preorder(c, out)
   return out
 }
 
-function newTreeNode(text: string): MindmapTree {
-  return { nodeId: text, descr: text, type: MINDMAP_TYPE.default, children: [] }
+function newTreeNode(text: string, shape: MindmapShape = 'default'): MindmapTree {
+  return { nodeId: text, descr: text, type: MINDMAP_TYPE[shape], children: [] }
 }
 
 /** Index of the node starting at `lineStart` in `text`, or undefined. */
@@ -148,6 +154,27 @@ function indexAtLineStart(text: string, lineStart: number): number | undefined {
 }
 
 /* ------------------------------------------------------------------------------------- ops */
+
+export function addRoot(
+  model: MindmapModel,
+  args?: { text?: string; shape?: MindmapShape }
+): MindmapOpResult {
+  if (model.nodes.length > 0) return fail('Mindmap already has a root node.')
+  const shape = args?.shape ?? 'default'
+  const value = args?.text ?? DEFAULT_ROOT_TEXT
+  const enc = encodeText(shape, 'none', value, model.eol)
+  if (!enc.ok) return fail(enc.reason)
+  const delim = SHAPE_DELIMS[shape]
+  const encoded = shape === 'default' ? enc.insert : delim.open + enc.insert + delim.close
+  const { patch } = insertLines(model, model.headerEnd, model.unit + encoded)
+  const plain = enc.insert.replace(/^"|"$/g, '')
+  return {
+    ok: true,
+    patches: [patch],
+    select: 0,
+    expect: () => newTreeNode(plain, shape)
+  }
+}
 
 export function setText(
   model: MindmapModel,
@@ -167,7 +194,7 @@ export function setText(
     patches: [{ from, to: node.textTo, insert: enc.insert }],
     select: node.index,
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       const n = preorder(t)[node.index]
       n.descr = value
       if (idless) n.nodeId = value
@@ -191,7 +218,7 @@ export function addChild(
     patches: [patch],
     select: node.lastIndex + 1,
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       preorder(t)[node.index].children.push(newTreeNode(enc.insert))
       return t
     }
@@ -214,7 +241,7 @@ export function addSibling(
     patches: [patch],
     select: node.lastIndex + 1,
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       const all = preorder(t)
       const parent = all[node.parent]
       const pos = parent.children.indexOf(all[node.index])
@@ -238,7 +265,7 @@ export function deleteNode(model: MindmapModel, args: { index: number }): Mindma
     patches: [{ from, to, insert: '' }],
     select: node.parent,
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       const all = preorder(t)
       const parent = all[node.parent]
       parent.children.splice(parent.children.indexOf(all[node.index]), 1)
@@ -273,7 +300,7 @@ export function moveNode(
     ok: true,
     patches,
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       const all = preorder(t)
       const moving = all[node.index]
       const oldParent = all[node.parent]
@@ -322,7 +349,7 @@ export function moveSibling(
     patches: [{ from: first.lineStart, to: second.subtreeEnd, insert }],
     select: args.dir < 0 ? first.index : first.index + subtreeSize(second),
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       const all = preorder(t)
       const parent = all[node.parent]
       const a = parent.children.indexOf(all[node.index])
@@ -376,7 +403,7 @@ export function setShape(
     patches: [patch],
     select: node.index,
     expect: (before) => {
-      const t = clone(before)
+      const t = clone(requireBefore(before))
       const n = preorder(t)[node.index]
       n.type = type
       if (idless || args.shape === 'default') n.nodeId = descr
@@ -407,6 +434,7 @@ function closeLen(node: MindmapNode): number {
 }
 
 export const mindmapOps = {
+  addRoot,
   setText,
   addChild,
   addSibling,

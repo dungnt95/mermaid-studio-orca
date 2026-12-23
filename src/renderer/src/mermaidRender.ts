@@ -6,6 +6,7 @@ import { interactions } from '@mermaid-js/plugin-interactions'
 import { math } from '@mermaid-js/plugin-math'
 import mermaid, { type MermaidConfig, type RenderResult } from 'mermaid'
 import { studioFixedLoader, withLayoutPositions, type LayoutPositionsInput } from './layout'
+import { wrapArchitectureElkLayouts } from './layout/architectureElk'
 import { nodePalette } from './canvas/toolbar/themeDefaults'
 import { registerStudioIcons } from './canvas/architecture/iconCatalog'
 
@@ -18,7 +19,7 @@ mermaid.initialize({
 })
 const ready = mermaid
   .registerPlugins([
-    elkLayouts,
+    ...wrapArchitectureElkLayouts(elkLayouts),
     handDrawn,
     math,
     icons,

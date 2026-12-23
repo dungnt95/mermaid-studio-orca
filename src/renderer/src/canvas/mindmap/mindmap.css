@@ -54,3 +54,52 @@
   color: var(--text-primary);
   box-shadow: 0 0 0 2px var(--accent);
 }
+
+.mindmap-palette {
+  position: absolute;
+  top: 52px;
+  left: 10px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border: var(--tb-border, 1px solid var(--border-strong));
+  border-radius: 8px;
+  background: var(--tb-bg, var(--bg-surface));
+  box-shadow: var(--tb-shadow);
+  pointer-events: auto;
+}
+
+.mindmap-palette button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--tb-pill, var(--bg-surface));
+  color: var(--text-primary);
+  padding: 5px 9px;
+  cursor: pointer;
+  font: 500 12px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mindmap-palette button svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.mindmap-palette button:hover:not(:disabled) {
+  background: var(--tb-hover, var(--bg-hover));
+}
+
+.mindmap-palette button:hover:not(:disabled) svg {
+  color: var(--text-primary);
+}
+
+.mindmap-palette button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

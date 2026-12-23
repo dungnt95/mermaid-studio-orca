@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { CircleDot, CornerDownRight, Plus } from 'lucide-react'
 import {
   compareModelToTree,
-  extractMindmapTree,
+  extractMindmapTreeOptional,
   inSubtree,
   mindmapOps,
   nodeRange,
@@ -200,15 +201,24 @@ export function MindmapOverlay({
   const model = parsed.ok ? parsed.model : null
 
   // Gate for enabling the editor: our lossless model must agree with Mermaid's own tree.
-  const treeRef = useRef<{ text: string; tree: MindmapTree } | null>(null)
+  const treeRef = useRef<{ text: string; tree: MindmapTree | null } | null>(null)
   const [verified, setVerified] = useState<{ text: string; reason: string | null } | null>(null)
   useEffect(() => {
     if (!parsed.ok) return
     let cancelled = false
-    extractMindmapTree(text)
+    // Mermaid requires a trailing newline to parse a bare `mindmap` with zero nodes.
+    const checkText = parsed.model.nodes.length === 0 && !text.endsWith('\n') ? `${text}\n` : text
+    extractMindmapTreeOptional(checkText)
       .then((tree) => {
         if (cancelled) return
         treeRef.current = { text, tree }
+        if (tree === null) {
+          setVerified({
+            text,
+            reason: parsed.model.nodes.length === 0 ? null : 'Mermaid produced an empty mindmap.'
+          })
+          return
+        }
         const diffs = compareModelToTree(parsed.model, tree)
         setVerified({
           text,
@@ -383,10 +393,17 @@ export function MindmapOverlay({
     if (selectedIndex === null) return
     void executeOp((m) => mindmapOps.deleteNode(m, { index: selectedIndex }))
   }, [executeOp, selectedIndex])
+  const runAddRoot = useCallback(() => {
+    void executeOp((m) => mindmapOps.addRoot(m, {}), { edit: true })
+  }, [executeOp])
   const runAddChild = useCallback(() => {
     if (selectedIndex === null) return
     void executeOp((m) => mindmapOps.addChild(m, { index: selectedIndex }), { edit: true })
   }, [executeOp, selectedIndex])
+  const runAddChildFromPalette = useCallback(() => {
+    if (!model || model.nodes.length === 0) return
+    void executeOp((m) => mindmapOps.addChild(m, { index: selectedIndex ?? 0 }), { edit: true })
+  }, [executeOp, model, selectedIndex])
   const runAddSibling = useCallback(() => {
     if (selectedIndex === null) return
     void executeOp((m) => mindmapOps.addSibling(m, { index: selectedIndex }), { edit: true })
@@ -610,6 +627,41 @@ export function MindmapOverlay({
 
       {editMode && model && (
         <>
+          <div
+            className="mindmap-palette panzoom-exclude"
+            aria-label="Mindmap palette"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {model.nodes.length === 0 ? (
+              <button type="button" aria-label="Add root topic" onClick={runAddRoot}>
+                <CircleDot size={15} aria-hidden="true" />
+                <span>Root topic</span>
+              </button>
+            ) : (
+              <>
+                <button type="button" aria-label="Add child topic" onClick={runAddChildFromPalette}>
+                  <CornerDownRight size={15} aria-hidden="true" />
+                  <span>Child</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add sibling topic"
+                  disabled={!selectedNode || selectedNode.parent < 0}
+                  data-tip={
+                    !selectedNode || selectedNode.parent < 0
+                      ? 'Select a branch node first'
+                      : undefined
+                  }
+                  onClick={runAddSibling}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                  <span>Sibling</span>
+                </button>
+              </>
+            )}
+          </div>
+
           {Array.from(boxes.entries()).map(([idx, b]) => {
             const node = model.nodes[idx]
             if (!node) return null

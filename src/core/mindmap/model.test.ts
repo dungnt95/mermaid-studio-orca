@@ -108,6 +108,24 @@ describe('parseMindmap', () => {
     }
   })
 
+  it('parses empty mindmaps with headerEnd preserved', () => {
+    for (const [src, headerEnd, eol] of [
+      ['mindmap\n', 8, '\n'],
+      ['mindmap', 7, '\n'],
+      ['mindmap\r\n', 9, '\r\n'],
+      ['%% comment\nmindmap\n', 19, '\n'],
+      ['---\ntitle: T\n---\nmindmap\n', 25, '\n']
+    ] as const) {
+      const r = parseMindmap(src)
+      expect(r.ok, r.ok ? '' : r.reason).toBe(true)
+      if (!r.ok) continue
+      expect(r.model.nodes).toEqual([])
+      expect(r.model.unit).toBe('  ')
+      expect(r.model.headerEnd).toBe(headerEnd)
+      expect(r.model.eol).toBe(eol)
+    }
+  })
+
   it('refuses constructs it cannot place', () => {
     expect(parseMindmap('flowchart TD\n A-->B').ok).toBe(false)
     expect(parseMindmap('mindmap\n  root\n  other\n').ok).toBe(false)

@@ -6,6 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent
 } from 'react'
+import { CircleDot, Folder, Server } from 'lucide-react'
 import {
   parseArchitecture,
   runArchOp,
@@ -41,6 +42,11 @@ type Drag = {
   y: number
   target?: { id: string; side: ArchSide }
 }
+const PALETTE_ITEMS = [
+  { kind: 'service', label: 'Service', Icon: Server },
+  { kind: 'group', label: 'Group', Icon: Folder },
+  { kind: 'junction', label: 'Junction', Icon: CircleDot }
+] as const
 const sides: ArchSide[] = ['T', 'R', 'B', 'L']
 const quickSide: Record<ArchSide, QuickAddSide> = { T: 'top', R: 'right', B: 'bottom', L: 'left' }
 const opposite: Record<ArchSide, ArchSide> = { T: 'B', R: 'L', B: 'T', L: 'R' }
@@ -89,7 +95,14 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
   const pendingEdit = useRef<string | null>(null)
   const cancelled = useRef(false)
   const dragRef = useRef<Drag | null>(null)
+  const inlineInputRef = useRef<HTMLInputElement>(null)
+  const inlineStateRef = useRef<{ id: string; value: string } | null>(null)
+  const [skipNextCursor, setSkipNextCursor] = useState(false)
   const [seenCursor, setSeenCursor] = useState<number | undefined>(undefined)
+  const setInlineState = useCallback((next: { id: string; value: string } | null) => {
+    inlineStateRef.current = next
+    setInline(next)
+  }, [])
   const location = useMemo(
     () => (svgRoot ? locateArchitecture(svgRoot, model) : null),
     [svgRoot, model]
@@ -124,7 +137,7 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
   const lock = readOnlyReason || model.error || null
   const interactive = editMode && !lock && !spacePanning
   const run = useCallback(
-    async <A,>(op: ArchOpFn<A>, args: A, autoEdit = false): Promise<void> => {
+    async <A,>(op: ArchOpFn<A>, args: A, autoEdit = false, selectResult = true): Promise<void> => {
       if (lock || busy.current) return
       busy.current = true
       setError(null)
@@ -145,7 +158,7 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
           return
         }
         const id = result.selection?.ids[0]
-        if (id) {
+        if (id && selectResult) {
           setSelection({ kind: 'item', id })
           if (autoEdit) pendingEdit.current = id
         }
@@ -162,11 +175,13 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
     if (!item) return
     pendingEdit.current = null
     cancelled.current = false
-    setInline({ id, value: item.title ?? '' })
-  }, [geometry, model])
+    setInlineState({ id, value: item.title ?? '' })
+  }, [geometry, model, setInlineState])
   if (cursorOffset !== seenCursor && !inline) {
     setSeenCursor(cursorOffset)
-    if (cursorOffset !== undefined) {
+    if (skipNextCursor) {
+      setSkipNextCursor(false)
+    } else if (cursorOffset !== undefined) {
       const item = [...model.items.values()].find(
         (v) => cursorOffset >= v.stmtRange.from && cursorOffset <= v.stmtRange.to
       )
@@ -195,11 +210,77 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
       const item = model.items.get(id)
       if (item && item.kind !== 'junction') {
         cancelled.current = false
-        setInline({ id, value: item.title ?? '' })
+        setInlineState({ id, value: item.title ?? '' })
       }
     },
-    [model]
+    [model, setInlineState]
   )
+  const commitInline = useCallback(
+    (deselect = false) => {
+      const current = inlineStateRef.current
+      if (!current) return
+      setInlineState(null)
+      if (deselect) {
+        setSkipNextCursor(true)
+        setSelection(null)
+        setHover(null)
+      }
+      if (!cancelled.current) {
+        void run(archOps.renameItem, { id: current.id, title: current.value }, false, !deselect)
+      }
+    },
+    [run, setInlineState]
+  )
+  // Clicking outside commits and blurs the inline editor even when panzoom prevents default focus shift.
+  const isInlineEditing = inline !== null
+  useEffect(() => {
+    if (!isInlineEditing) return
+    const onDown = (e: PointerEvent): void => {
+      const target = e.target as Element | null
+      if (target && inlineInputRef.current?.contains(target)) return
+      const onControl = Boolean(
+        target?.closest('.panzoom-exclude, .canvas-mode-bar, [role="toolbar"], [role="dialog"]')
+      )
+      commitInline(!onControl)
+      inlineInputRef.current?.blur()
+    }
+    const onWindowBlur = (): void => commitInline(false)
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('blur', onWindowBlur)
+    }
+  }, [isInlineEditing, commitInline])
+  // Empty canvas click clears selection and hides the contextual toolbar (pan drags > 4px do not).
+  useEffect(() => {
+    if (!interactive || !containerEl) return
+    let down: { x: number; y: number } | null = null
+    const ignore = (t: EventTarget | null): boolean =>
+      Boolean((t as Element | null)?.closest('.panzoom-exclude, .canvas-mode-bar'))
+    const onDown = (e: PointerEvent): void => {
+      down = ignore(e.target) ? null : { x: e.clientX, y: e.clientY }
+    }
+    const onClick = (e: MouseEvent): void => {
+      if (ignore(e.target)) {
+        down = null
+        return
+      }
+      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) {
+        down = null
+        return
+      }
+      down = null
+      setSelection(null)
+      setHover(null)
+    }
+    containerEl.addEventListener('pointerdown', onDown)
+    containerEl.addEventListener('click', onClick)
+    return () => {
+      containerEl.removeEventListener('pointerdown', onDown)
+      containerEl.removeEventListener('click', onClick)
+    }
+  }, [interactive, containerEl])
   useEffect(() => {
     if (!interactive) return
     const handle = (e: KeyboardEvent): void => {
@@ -264,6 +345,8 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
       void run(
         archOps.addService,
         {
+          icon: 'server',
+          title: 'Service',
           inGroup: parent,
           connectFrom: { id, fromSide: side, toSide: opposite[side], arrow: '-->' }
         },
@@ -368,8 +451,10 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
       : null
   const groups = [...model.items.values()].filter((item) => item.kind === 'group')
   const add = (kind: 'service' | 'group' | 'junction', groupId?: string): void => {
-    if (kind === 'service') void run(archOps.addService, { inGroup: groupId }, true)
-    else if (kind === 'group') void run(archOps.addGroup, { inGroup: groupId }, true)
+    if (kind === 'service')
+      void run(archOps.addService, { icon: 'server', title: 'Service', inGroup: groupId }, true)
+    else if (kind === 'group')
+      void run(archOps.addGroup, { icon: 'cloud', title: 'Group', inGroup: groupId }, true)
     else void run(archOps.addJunction, { inGroup: groupId })
   }
   const groupAt = (x: number, y: number): string | undefined => {
@@ -420,7 +505,7 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
       {interactive && (
         <>
           <div className="architecture-palette panzoom-exclude" aria-label="Architecture palette">
-            {(['service', 'group', 'junction'] as const).map((kind) => (
+            {PALETTE_ITEMS.map(({ kind, label, Icon }) => (
               <button
                 key={kind}
                 type="button"
@@ -434,7 +519,8 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
                 }}
                 onDragEnd={() => setPaletteDrag(null)}
               >
-                {kind[0].toUpperCase() + kind.slice(1)}
+                <Icon size={15} aria-hidden="true" />
+                {label}
               </button>
             ))}
           </div>
@@ -508,6 +594,7 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
           {[...geometry.items].map(([id, box]) => {
             const item = model.items.get(id)!
             const group = item.kind === 'group'
+            const junction = item.kind === 'junction'
             return (
               <div
                 key={id}
@@ -516,7 +603,7 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
                 data-architecture-id={id}
                 aria-label={`${item.kind} ${id}`}
                 aria-pressed={selection?.kind === 'item' && selection.id === id}
-                className={`canvas-node-hit architecture-item panzoom-exclude ${group ? 'architecture-group-hit' : ''} ${selection?.kind === 'item' && selection.id === id ? 'is-selected' : ''}`}
+                className={`canvas-node-hit architecture-item panzoom-exclude ${group ? 'architecture-group-hit' : ''} ${junction ? 'architecture-junction-hit' : ''} ${selection?.kind === 'item' && selection.id === id ? 'is-selected' : ''}`}
                 style={{
                   left: box.x,
                   top: box.y,
@@ -599,28 +686,27 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
             })()}
           {inline && inlineBox && (
             <input
+              ref={inlineInputRef}
               autoFocus
               aria-label="Name"
               className="architecture-inline panzoom-exclude"
               style={{ left: inlineBox.x, top: inlineBox.y, width: Math.max(100, inlineBox.width) }}
               value={inline.value}
-              onChange={(e) => setInline({ ...inline, value: e.target.value })}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setInlineState({ ...inline, value: e.target.value })}
               onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation()
                 if (e.key === 'Escape') {
                   cancelled.current = true
-                  setInline(null)
+                  setInlineState(null)
                 } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
-                  e.currentTarget.blur()
+                  commitInline(false)
                 }
               }}
-              onBlur={() => {
-                if (!cancelled.current)
-                  void run(archOps.renameItem, { id: inline.id, title: inline.value })
-                setInline(null)
-              }}
+              onBlur={() => commitInline(false)}
             />
           )}
           {anchor && !inline && !drag && (selectedItem || selectedEdge) && (
@@ -647,6 +733,9 @@ export function ArchitectureOverlay(props: DiagramOverlayProps): React.JSX.Eleme
                   selectedItem && void run(archOps.moveToGroup, { ids: [selectedItem.id], groupId })
                 }
                 onRename={() => selectedItem && startEdit(selectedItem.id)}
+                onSwitchKind={(kind) =>
+                  selectedItem && void run(archOps.setItemKind, { id: selectedItem.id, kind })
+                }
                 onDuplicate={() =>
                   selectedItem &&
                   void run(

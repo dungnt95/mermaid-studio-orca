@@ -136,6 +136,45 @@ export function setIcon(m: ArchModel, args: { id: string; icon: string }): ArchO
     [item.id]
   )
 }
+export function setItemKind(
+  m: ArchModel,
+  args: { id: string; kind: 'service' | 'junction'; icon?: string; title?: string }
+): ArchOpResult {
+  const item = m.items.get(args.id)
+  if (!item || item.kind === 'group') return fail('Only services and junctions can switch kind')
+  if (item.kind === args.kind) return done([], () => {}, [item.id])
+  if (args.kind === 'junction') {
+    const line = `junction ${item.id}${item.parent ? ` in ${item.parent}` : ''}`
+    return done(
+      [replace(item.stmtRange, line)],
+      (s) => {
+        const target = s.items.find((i) => i.id === item.id)!
+        target.kind = 'junction'
+        target.icon = undefined
+        target.title = undefined
+      },
+      [item.id]
+    )
+  }
+  const icon = args.icon ?? 'server'
+  const title = args.title ?? item.id
+  if (icon && !validIcon(icon)) return fail('Invalid icon')
+  if (title && !validTitle(title)) return fail('Invalid title')
+  let line = `service ${item.id}`
+  if (icon) line += `(${icon})`
+  if (title) line += `[${title}]`
+  if (item.parent) line += ` in ${item.parent}`
+  return done(
+    [replace(item.stmtRange, line)],
+    (s) => {
+      const target = s.items.find((i) => i.id === item.id)!
+      target.kind = 'service'
+      target.icon = icon || undefined
+      target.title = title || undefined
+    },
+    [item.id]
+  )
+}
 function clearInvalidGroupMarkers(
   m: ArchModel,
   parents: Map<string, string | undefined>,

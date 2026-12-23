@@ -492,7 +492,11 @@ export function PreviewPane({
         const manual = useStudioFixed
           ? { positions: manualPositions, seedPositions: dagreSeedsByTabRef.current.get(tabId) }
           : undefined
-        let result = await renderMermaid(renderId, renderSource, config, manual)
+        const mermaidInput =
+          diagramKindRef.current === 'mindmap' && !renderSource.endsWith('\n')
+            ? `${renderSource}\n`
+            : renderSource
+        let result = await renderMermaid(renderId, mermaidInput, config, manual)
         if (seq !== renderSeqRef.current) return
         const host = svgHostRef.current
         let svgEl: SVGSVGElement | null = null

@@ -11,7 +11,8 @@ import {
   setEdgeArrow,
   setEdgeGroups,
   setEdgeSides,
-  setIcon
+  setIcon,
+  setItemKind
 } from './ops'
 import { runArchOp } from './run'
 
@@ -103,5 +104,24 @@ describe('architecture operations', () => {
     expect(a.ok && a.nextText).toContain('a:L -- R:b')
     const b = await runArchOp(source, setEdgeGroups, { index: 0, fromGroup: true, toGroup: true })
     expect(b.ok && b.nextText).toContain('a{group}:R -[hello]-> L:b{group}')
+  })
+  it('switches between service and junction while keeping group, edges and comments', async () => {
+    const toJunction = await runArchOp(source, setItemKind, { id: 'a', kind: 'junction' })
+    expect(toJunction.ok).toBe(true)
+    if (!toJunction.ok) return
+    expect(toJunction.nextText).toContain('junction a in nested %% keep')
+    expect(toJunction.nextText).toContain('a:R -[hello]-> L:b %% edge')
+
+    const backToService = await runArchOp(toJunction.nextText, setItemKind, {
+      id: 'a',
+      kind: 'service'
+    })
+    expect(backToService.ok).toBe(true)
+    if (!backToService.ok) return
+    expect(backToService.nextText).toContain('service a(server)[a] in nested %% keep')
+    expect(backToService.nextText).toContain('a:R -[hello]-> L:b %% edge')
+
+    const groupAttempt = await runArchOp(source, setItemKind, { id: 'g', kind: 'junction' })
+    expect(groupAttempt.ok).toBe(false)
   })
 })

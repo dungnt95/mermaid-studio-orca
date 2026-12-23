@@ -43,7 +43,9 @@ Images are composed from real captures of the editor; sources live in `media/src
 
 ## Using it
 
-Open a `.mmd`, `.mermaid`, `.md`, `.json`, `.yaml` or `.yml` file, then choose **Mermaid Studio** in the view toggle beside Source. The `+` menu entry "New Mermaid" starts from a template.
+Open a `.mmd`, `.mermaid`, `.md`, `.json`, `.yaml` or `.yml` file, then choose **Mermaid Studio** in the view toggle beside Source.
+
+**+ → New Mermaid** creates a `.mmd` file with a small guide flowchart so Orca's default Preview points straight to **Mermaid Studio**. Inside Mermaid Studio, choose Flowchart, Sequence Diagram, State Diagram, Mindmap or Architecture to replace it with an editable example, click **Start from scratch** to clear and focus the editor, or edit or paste Mermaid code directly. Empty `.mmd` files also show the starter picker.
 
 For standalone JSON and YAML, edit the original data in the text pane. Theme, tree depth and folding are preview-only: the editor adds no diagram header, frontmatter or layout comment. Mermaid supports one YAML document at a time, without explicit tags or complex keys. For embedded data, start a Mermaid diagram with `json` or `yaml` (`json-beta` and `yaml-beta` also work). Architecture accepts `architecture` and `architecture-beta`. The five built-in icons work in other viewers; `studio:` icons require the bundled pack.
 

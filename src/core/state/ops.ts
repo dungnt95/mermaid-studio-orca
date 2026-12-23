@@ -120,6 +120,88 @@ export function addState(m: StateModel, args: { after: string; label?: string })
   })
 }
 
+export function addStandaloneState(
+  m: StateModel,
+  args: { type?: StateType; label?: string; withStart?: boolean } = {}
+): StateOpResult {
+  const type: StateType = args.type ?? 'default'
+  const label = args.label ? plainToLabel(args.label) : ''
+  const p: Placement = { scope: '', section: 0 }
+  const pb = new PatchBuilder(m)
+
+  if (args.withStart) {
+    const id = uniqueId(m, 'State')
+    const lines = label ? [`[*] --> ${id}`, `${id} : ${label}`] : [`[*] --> ${id}`]
+    appendLines(pb, p, lines)
+    return done(pb, {
+      selection: { states: [id] },
+      expect: (s) => {
+        s.states[id] = {
+          label: normalizeLabel(label || id),
+          type: 'default',
+          composite: false,
+          parent: null
+        }
+        s.transitions.push({ src: '[*]start', dst: id, label: '' })
+        return s
+      }
+    })
+  }
+
+  if (type === 'choice' || type === 'fork' || type === 'join') {
+    const base = type === 'choice' ? 'Choice' : type === 'fork' ? 'Fork' : 'Join'
+    const id = uniqueId(m, base)
+    appendLines(pb, p, [`state ${id} <<${type}>>`])
+    return done(pb, {
+      selection: { states: [id] },
+      expect: (s) => {
+        s.states[id] = { label: id, type, composite: false, parent: null }
+        return s
+      }
+    })
+  }
+
+  const id = uniqueId(m, 'State')
+  const line = label ? `state "${quote(label)}" as ${id}` : id
+  appendLines(pb, p, [line])
+  return done(pb, {
+    selection: { states: [id] },
+    expect: (s) => {
+      s.states[id] = {
+        label: normalizeLabel(label || id),
+        type: 'default',
+        composite: false,
+        parent: null
+      }
+      return s
+    }
+  })
+}
+
+export function addComposite(m: StateModel, args: { title?: string } = {}): StateOpResult {
+  const gid = uniqueId(m, 'Group')
+  const childId = uniqueId(m, 'State')
+  const title = args.title ? plainToLabel(args.title) : ''
+  const open = title ? `state "${quote(title)}" as ${gid} {` : `state ${gid} {`
+  const pb = new PatchBuilder(m)
+  const a = appendAnchor(m, '', 0)
+  const unit = indentUnit(m)
+  pb.insertAfter(a.after, [open, unit + childId, '}'], a.indent)
+  return done(pb, {
+    selection: { states: [gid] },
+    expect: (s) => {
+      s.states[gid] = {
+        label: normalizeLabel(title || gid),
+        type: 'default',
+        composite: true,
+        parent: null
+      }
+      s.states[childId] = { label: childId, type: 'default', composite: false, parent: gid }
+      return s
+    }
+  })
+}
+
 export function connect(
   m: StateModel,
   args: { from: string; to: string; label?: string }
@@ -671,6 +753,8 @@ export function setDirection(m: StateModel, args: { direction: StateDirection })
 export const stateOps = {
   renameState,
   addState,
+  addStandaloneState,
+  addComposite,
   connect,
   addStart,
   addEnd,

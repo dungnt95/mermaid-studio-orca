@@ -11,6 +11,7 @@ interface Props {
   onIcon: (icon: string) => void
   onMove: (groupId: string | null) => void
   onRename: () => void
+  onSwitchKind: (kind: 'service' | 'junction') => void
   onDuplicate: () => void
   onAddInside: () => void
   onUngroup: () => void
@@ -73,8 +74,18 @@ export function ArchitectureToolbar(p: Props): React.JSX.Element {
             </select>
           </label>
           {p.item.kind === 'service' && (
-            <button type="button" onClick={p.onDuplicate}>
-              Duplicate
+            <>
+              <button type="button" onClick={() => p.onSwitchKind('junction')}>
+                To junction
+              </button>
+              <button type="button" onClick={p.onDuplicate}>
+                Duplicate
+              </button>
+            </>
+          )}
+          {p.item.kind === 'junction' && (
+            <button type="button" onClick={() => p.onSwitchKind('service')}>
+              To service
             </button>
           )}
           {p.item.kind === 'group' && (

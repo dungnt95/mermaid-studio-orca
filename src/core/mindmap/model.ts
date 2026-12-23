@@ -99,6 +99,8 @@ export interface MindmapModel {
   nodes: MindmapNode[]
   /** Indent step used when a child is inserted under a childless node. */
   unit: string
+  /** Offset right after the `mindmap` header line's EOL (or EOF if no trailing newline). */
+  headerEnd: number
 }
 
 export type MindmapParse = { ok: true; model: MindmapModel } | { ok: false; reason: string }
@@ -343,6 +345,7 @@ export function parseMindmap(text: string): MindmapParse {
     }
   }
   if (!headerDone) return { ok: false, reason: 'Not a mindmap.' }
+  const headerEnd = pos
 
   const nodes: MindmapNode[] = []
   const stack: number[] = []
@@ -418,7 +421,8 @@ export function parseMindmap(text: string): MindmapParse {
     pos = lastLine.next
   }
 
-  if (nodes.length === 0) return { ok: false, reason: 'Empty mindmap.' }
+  if (nodes.length === 0)
+    return { ok: true, model: { text, eol, nodes: [], unit: '  ', headerEnd } }
 
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i]
@@ -430,7 +434,7 @@ export function parseMindmap(text: string): MindmapParse {
       n.subtreeEnd = n.endOffset
     }
   }
-  return { ok: true, model: { text, eol, nodes, unit: detectUnit(nodes) } }
+  return { ok: true, model: { text, eol, nodes, unit: detectUnit(nodes), headerEnd } }
 }
 
 function lineNo(text: string, offset: number): number {

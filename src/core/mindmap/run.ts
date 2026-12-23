@@ -14,7 +14,7 @@ export type RunMindmapOutcome =
 export async function runMindmapOp(
   text: string,
   op: (model: MindmapModel) => MindmapOpResult,
-  beforeTree?: MindmapTree
+  beforeTree?: MindmapTree | null
 ): Promise<RunMindmapOutcome> {
   const parsed = parseMindmap(text)
   if (!parsed.ok) return { ok: false, error: parsed.reason }
@@ -27,7 +27,9 @@ export async function runMindmapOp(
   if (!result.ok)
     return { ok: false, error: result.reason, ...(result.noop ? { noop: true as const } : {}) }
   const nextText = applyPatches(text, result.patches)
-  const gate = await verifyMindmapOp(beforeTree ?? text, nextText, result.expect)
+  const before =
+    beforeTree !== undefined ? beforeTree : parsed.model.nodes.length === 0 ? null : text
+  const gate = await verifyMindmapOp(before, nextText, result.expect)
   if (!gate.ok) return { ok: false, error: gate.error }
   return { ok: true, patches: result.patches, nextText, select: result.select }
 }

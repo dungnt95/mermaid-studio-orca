@@ -8,6 +8,7 @@ import { chromium } from '@playwright/test'
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../editor')
 const outDir = join(here, 'out')
+const NEW_FILE_TEMPLATE = await readFile(resolve(here, '../templates/new.mmd'), 'utf8')
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -104,9 +105,13 @@ async function open(page_, { initial, dark } = {}) {
   page.errors = []
   page.on('console', (m) => m.type() === 'error' && page.errors.push(m.text()))
   page.on('pageerror', (e) => page.errors.push(String(e)))
-  if (initial) await page.addInitScript((t) => { window.__studioDevInitial = t }, initial)
+  if (initial !== undefined) await page.addInitScript((t) => { window.__studioDevInitial = t }, initial)
   await page.goto(`${base}/${page_}`)
-  await page.locator('.preview-svg-host > svg[data-mermaid-version="13.0.0"]').waitFor({ state: 'attached', timeout: 10000 })
+  const ready =
+    initial === '' || initial === NEW_FILE_TEMPLATE
+      ? '.cm-content'
+      : '.preview-svg-host > svg[data-mermaid-version="13.0.0"]'
+  await page.locator(ready).waitFor({ state: 'attached', timeout: 10000 })
   await page.waitForFunction(() => typeof window.__studioDev?.flush === 'function')
   return page
 }
@@ -138,6 +143,121 @@ const scenario = async (name, fn) => {
 const BASE = 'flowchart TD\n  A[Start] --> B[Mid]\n  B --> C[End]\n'
 
 try {
+  await scenario('guide template preview', async () => {
+    const page = await open('md.html', { initial: `\`\`\`mermaid\n${NEW_FILE_TEMPLATE}\`\`\`\n` })
+    check(
+      (await previewHas(page, 'Open Mermaid', 5000)) &&
+        (await previewHas(page, 'Start from scratch', 5000)),
+      'guide: renders cleanly as flowchart TD'
+    )
+    await page.screenshot({ path: join(outDir, 'guide-preview.png') })
+    return page
+  })
+
+  await scenario('new mermaid guide template', async () => {
+    const page = await open('mmd.html', { initial: NEW_FILE_TEMPLATE })
+    page.setDefaultTimeout(6000)
+    const starter = page.getByRole('region', { name: 'New diagram' })
+    await starter.waitFor()
+    await page.screenshot({ path: join(outDir, 'starter-guide.png') })
+    check(await page.evaluate(() => window.__studioDev.changeCount() === 0), 'guide: opens without a write')
+    for (const [label, header] of [
+      ['Flowchart', 'flowchart'],
+      ['Sequence Diagram', 'sequenceDiagram'],
+      ['State Diagram', 'stateDiagram-v2'],
+      ['Mindmap', 'mindmap'],
+      ['Architecture', 'architecture-beta']
+    ]) {
+      await starter.getByRole('button', { name: label, exact: true }).click()
+      await page.getByRole('button', { name: 'Exit edit mode' }).waitFor()
+      await flush(page)
+      check((await fileText(page)).startsWith(header), `guide: ${label} replaces guide with editable source`)
+      await page.getByRole('button', { name: 'Undo', exact: true }).click()
+      await starter.waitFor()
+      await flush(page)
+      check((await fileText(page)) === NEW_FILE_TEMPLATE, `guide: undo ${label} restores guide template`)
+    }
+    await page.getByRole('button', { name: 'Start from scratch' }).click()
+    await page.getByRole('button', { name: 'Browse templates' }).waitFor()
+    await flush(page)
+    check((await fileText(page)) === '', 'guide: start from scratch clears guide template')
+    check(await page.evaluate(() => document.activeElement.matches('.cm-content')), 'guide: start from scratch focuses editor')
+    await page.getByRole('button', { name: 'Undo', exact: true }).click()
+    await starter.getByRole('button', { name: 'Flowchart', exact: true }).waitFor()
+    await flush(page)
+    check((await fileText(page)) === NEW_FILE_TEMPLATE, 'guide: undo start from scratch restores guide and templates')
+    await typeAtEnd(page, '  Scratch --> Custom[Edited]\n')
+    check(await previewHas(page, 'Edited', 5000), 'guide: direct edit leaves starter and renders user flowchart')
+    await flush(page)
+    check((await fileText(page)).includes('Custom[Edited]'), 'guide: direct edit preserves user changes')
+    return page
+  })
+
+  await scenario('blank diagram', async () => {
+    const page = await open('mmd.html', { initial: '' })
+    page.setDefaultTimeout(6000)
+    const starter = page.getByRole('region', { name: 'New diagram' })
+    await starter.waitFor()
+    await page.screenshot({ path: join(outDir, 'starter.png') })
+    check(await page.evaluate(() => window.__studioDev.changeCount() === 0), 'blank: opens without a write')
+    for (const [label, header] of [
+      ['Flowchart', 'flowchart'],
+      ['Sequence Diagram', 'sequenceDiagram'],
+      ['State Diagram', 'stateDiagram-v2'],
+      ['Mindmap', 'mindmap'],
+      ['Architecture', 'architecture-beta']
+    ]) {
+      await starter.getByRole('button', { name: label, exact: true }).click()
+      await page.getByRole('button', { name: 'Exit edit mode' }).waitFor()
+      await flush(page)
+      check((await fileText(page)).startsWith(header), `blank: ${label} creates editable source`)
+      await page.getByRole('button', { name: 'Undo', exact: true }).click()
+      await starter.waitFor()
+      await flush(page)
+      check((await fileText(page)) === '', `blank: undo ${label} restores empty file`)
+    }
+    await page.getByRole('button', { name: 'Redo', exact: true }).click()
+    await page.locator('[data-architecture-id="api"]').first().waitFor()
+    await flush(page)
+    check((await fileText(page)).includes('api:R --> L:db'), 'blank: redo restores architecture')
+    return page
+  })
+
+  await scenario('scratch', async () => {
+    const page = await open('mmd.html', { initial: '', dark: true })
+    page.setDefaultTimeout(6000)
+    await page.setViewportSize({ width: 640, height: 520 })
+    const starter = page.getByRole('region', { name: 'New diagram' })
+    check(await starter.evaluate(el => el.scrollHeight <= el.clientHeight), 'scratch: all choices fit a compact pane')
+    await page.screenshot({ path: join(outDir, 'starter-dark.png') })
+    await page.getByRole('button', { name: 'Start from scratch' }).click()
+    await page.getByRole('button', { name: 'Browse templates' }).click()
+    await page.getByRole('button', { name: 'Start from scratch' }).click()
+    check(await page.evaluate(() => document.activeElement.matches('.cm-content') &&
+      window.__studioDev.changeCount() === 0), 'scratch: focuses code without inserting text')
+    await page.keyboard.type('flowchart LR')
+    await page.keyboard.insertText('\n  A[First] --> B[Second]\n')
+    check(await previewHas(page, 'Second', 5000), 'scratch: typed code renders')
+    await flush(page)
+    check(await fileText(page) === 'flowchart LR\n  A[First] --> B[Second]\n', 'scratch: only typed text saved')
+    return page
+  })
+
+  await scenario('paste into empty editor', async () => {
+    const page = await open('mmd.html', { initial: '' })
+    const editor = page.locator('.cm-content')
+    await editor.click()
+    await editor.evaluate((el, text) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', text)
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    }, BASE)
+    check(await previewHas(page, 'Mid', 5000), 'blank: pasted code renders without a template')
+    await flush(page)
+    check(await fileText(page) === BASE, 'blank: paste preserves exact source')
+    return page
+  })
+
   // 1 typing
   await scenario('typing', async () => {
     const page = await open('mmd.html')
@@ -246,6 +366,154 @@ try {
     await page.getByRole('button', { name: 'Enter edit mode' }).click({ timeout: 4000 })
     check(await page.getByTestId('layout-picker-trigger').innerText() === 'Compass', 'architecture: Compass is the default')
     check((await fileText(page)) === initial, 'architecture: entering edit mode does not change source')
+    await page.screenshot({ path: join(outDir, 'palette-architecture.png') })
+    // Select service -> toolbar appears -> click empty canvas -> toolbar disappears.
+    await page.locator('[data-architecture-id="a"]').click()
+    await page.locator('.architecture-toolbar').waitFor({ state: 'visible' })
+    const vp = await page.locator('.preview-viewport').boundingBox()
+    await page.mouse.click(vp.x + vp.width - 40, vp.y + vp.height - 40)
+    await page.locator('.architecture-toolbar').waitFor({ state: 'hidden' })
+    check(true, 'architecture: clicking empty canvas hides toolbar')
+    // Double-click service -> inline editor opens -> type -> click empty canvas -> commits, blurs, hides toolbar.
+    await page.locator('[data-architecture-id="a"]').dblclick()
+    const inlineInput = page.locator('.architecture-inline')
+    await inlineInput.waitFor({ state: 'visible' })
+    await inlineInput.fill('Gateway')
+    await page.mouse.click(vp.x + vp.width - 40, vp.y + vp.height - 40)
+    await inlineInput.waitFor({ state: 'hidden' })
+    await page.locator('.architecture-toolbar').waitFor({ state: 'hidden' })
+    check(await previewHas(page, 'Gateway', 4000), 'architecture: clicking empty canvas commits inline rename and blurs')
+    // Switch service -> junction -> service while preserving connected edge.
+    await page.locator('[data-architecture-id="a"]').click()
+    await page.locator('.architecture-toolbar').getByRole('button', { name: 'To junction' }).click()
+    await page.locator('.architecture-toolbar').getByRole('button', { name: 'To service' }).waitFor({ state: 'visible' })
+    await flush(page)
+    check(
+      (await fileText(page)).includes('junction a') && (await fileText(page)).includes('a:R --> L:b'),
+      'architecture: To junction converts service and keeps connected edge'
+    )
+    await page.locator('.architecture-toolbar').getByRole('button', { name: 'To service' }).click()
+    await page.locator('.architecture-toolbar').getByRole('button', { name: 'To junction' }).waitFor({ state: 'visible' })
+    await flush(page)
+    check(
+      (await fileText(page)).includes('service a(server)[a]') && (await fileText(page)).includes('a:R --> L:b'),
+      'architecture: To service converts junction back and keeps connected edge'
+    )
+    // Junction quick-add: visible junction marker + new service has default server icon & label.
+    const jPage = await open('mmd.html', { initial: 'architecture-beta\n  junction J1\n' })
+    await jPage.getByRole('button', { name: 'Enter edit mode' }).click()
+    await jPage.locator('[data-architecture-id="J1"]').click()
+    await jPage.getByRole('button', { name: 'Connect J1 R' }).click()
+    await jPage.locator('.architecture-inline').waitFor({ state: 'visible' })
+    await jPage.keyboard.press('Enter')
+    check(await previewHas(jPage, 'Service', 4000), 'architecture: junction quick-add creates labeled service with icon')
+    await flush(jPage)
+    check(
+      (await fileText(jPage)).includes('service S1(server)[Service]') &&
+        (await fileText(jPage)).includes('J1:R --> L:S1'),
+      'architecture: junction quick-add keeps junction on left and connects to new service'
+    )
+    await jPage.screenshot({ path: join(outDir, 'fix-arch-junction-quickadd.png') })
+    await jPage.context().close()
+    return page
+  })
+
+  await scenario('empty palettes', async () => {
+    // State from bare stateDiagram-v2
+    let page = await open('mmd.html', { initial: 'stateDiagram-v2\n' })
+    page.setDefaultTimeout(6000)
+    await page.getByRole('button', { name: 'Enter edit mode' }).click()
+    const statePalette = page.locator('.state-palette')
+    await statePalette.waitFor()
+    await statePalette.getByRole('button', { name: 'Add start' }).click()
+    check(await previewHas(page, 'State1', 5000), 'palette-state: Add start creates first state on empty canvas')
+    await statePalette.getByRole('button', { name: 'Add composite' }).click()
+    check(await previewHas(page, 'Group1', 5000), 'palette-state: Add composite creates composite container')
+    // Double-click state -> inline editor opens -> type -> click empty canvas -> blurs & commits under Panzoom.
+    await page.locator('[data-state-id="State1"]').dblclick()
+    const stateInline = page.locator('.state-inline-editor .canvas-inline-content')
+    await stateInline.waitFor({ state: 'visible' })
+    await stateInline.fill('Running')
+    const svp = await page.locator('.preview-viewport').boundingBox()
+    await page.mouse.click(svp.x + svp.width - 40, svp.y + svp.height - 40)
+    await stateInline.waitFor({ state: 'hidden' })
+    check(await previewHas(page, 'Running', 4000), 'palette-state: clicking empty canvas commits inline edit and blurs')
+    await page.locator('[data-state-id="Group1"]').click()
+    await page.screenshot({ path: join(outDir, 'palette-state.png') })
+    // Verify layout picker popover renders above .state-palette (z-index fix)
+    await page.getByTestId('layout-picker-trigger').click()
+    const pickerMenu = page.getByRole('listbox')
+    await pickerMenu.waitFor({ state: 'visible' })
+    const menuOnTop = await page.evaluate(() => {
+      const menu = document.querySelector('[role="listbox"]')
+      const palette = document.querySelector('.state-palette')
+      if (!menu || !palette) return false
+      const r = palette.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + 20, r.top + 20)
+      return Boolean(hit && menu.contains(hit))
+    })
+    check(menuOnTop, 'palette-state: layout picker menu renders above state palette')
+    await sleep(200)
+    await page.screenshot({ path: join(outDir, 'fix-layout-menu-zindex.png') })
+    await page.context().close()
+
+    // Architecture ELK arrowhead stub clearance (repro with junction + bottom branch)
+    page = await open('mmd.html', {
+      initial:
+        '---\nconfig:\n  layout: elk\n---\narchitecture-beta\n  service api(server)[API]\n  service db(database)[Database]\n  junction j1\n  service s1(server)[56456546]\n  service svc(server)[Service]\n  api:R --> L:db\n  api:R --> L:j1\n  j1:R --> L:s1\n  api:B --> T:svc\n'
+    })
+    page.setDefaultTimeout(6000)
+    const minStub = await page.evaluate(() => {
+      const paths = [...document.querySelectorAll('.preview-svg-host path.edge')]
+      let min = Infinity
+      for (const p of paths) {
+        const d = p.getAttribute('d') ?? ''
+        const pts = [...d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)/g)].map((m) => [
+          Number(m[1]),
+          Number(m[2])
+        ])
+        if (pts.length >= 2) {
+          const [x1, y1] = pts[pts.length - 2]
+          const [x2, y2] = pts[pts.length - 1]
+          min = Math.min(min, Math.hypot(x2 - x1, y2 - y1))
+        }
+      }
+      return min
+    })
+    check(minStub >= 23.5, `architecture-elk: end stubs clear of corner (min=${minStub.toFixed(1)}px)`)
+    await page.screenshot({ path: join(outDir, 'fix-arch-elk-arrows.png') })
+    await page.context().close()
+
+    // Mindmap from bare mindmap (no trailing newline!)
+    page = await open('mmd.html', { initial: 'mindmap' })
+    page.setDefaultTimeout(6000)
+    await page.getByRole('button', { name: 'Enter edit mode' }).click()
+    const mmPalette = page.locator('.mindmap-palette')
+    await mmPalette.waitFor()
+    await mmPalette.getByRole('button', { name: 'Add root topic' }).click()
+    check(await previewHas(page, 'Central Topic', 5000), 'palette-mindmap: Add root topic creates root on bare mindmap')
+    await page.keyboard.press('Escape')
+    await mmPalette.getByRole('button', { name: 'Add child topic' }).click()
+    check(await previewHas(page, 'New node', 5000), 'palette-mindmap: Add child topic adds branch from palette')
+    await page.keyboard.press('Escape')
+    await page.screenshot({ path: join(outDir, 'palette-mindmap.png') })
+    await page.context().close()
+
+    // Sequence from bare sequenceDiagram
+    page = await open('mmd.html', { initial: 'sequenceDiagram\n' })
+    page.setDefaultTimeout(6000)
+    await page.getByRole('button', { name: 'Enter edit mode' }).click()
+    const seqPalette = page.locator('.sequence-palette')
+    await seqPalette.waitFor()
+    check(await seqPalette.getByRole('button', { name: 'Add message' }).isDisabled(), 'palette-sequence: Message disabled when 0 actors')
+    await seqPalette.getByRole('button', { name: 'Add participant' }).click()
+    await page.keyboard.press('Escape')
+    await seqPalette.getByRole('button', { name: 'Add actor' }).click()
+    await page.keyboard.press('Escape')
+    await seqPalette.getByRole('button', { name: 'Add message' }).click()
+    await page.keyboard.press('Escape')
+    check(await previewHas(page, 'Message', 5000), 'palette-sequence: Participant + Actor + Message built visually from empty canvas')
+    await page.screenshot({ path: join(outDir, 'palette-sequence.png') })
     return page
   })
  

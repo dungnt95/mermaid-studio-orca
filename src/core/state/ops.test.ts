@@ -352,3 +352,143 @@ describe('type vs description', () => {
     expect(r.ok).toBe(false)
   })
 })
+
+describe('addStandaloneState & addComposite (empty and non-empty)', () => {
+  const EMPTY_NL = 'stateDiagram-v2\n'
+  const EMPTY_NO_NL = 'stateDiagram-v2'
+
+  it('adds default state on empty canvas (with and without trailing newline)', async () => {
+    const r1 = await runStateOp(EMPTY_NL, o.addStandaloneState, { type: 'default' })
+    expect(r1.ok).toBe(true)
+    if (r1.ok) {
+      expect(r1.selection).toEqual({ states: ['State1'] })
+      expect(r1.nextText).toBe('stateDiagram-v2\n    State1\n')
+    }
+
+    const r2 = await runStateOp(EMPTY_NO_NL, o.addStandaloneState, {})
+    expect(r2.ok).toBe(true)
+    if (r2.ok) {
+      expect(r2.selection).toEqual({ states: ['State1'] })
+      expect(r2.nextText).toBe('stateDiagram-v2\n    State1')
+    }
+
+    const rLabel = await runStateOp(EMPTY_NL, o.addStandaloneState, { label: 'Waiting Room' })
+    expect(rLabel.ok).toBe(true)
+    if (rLabel.ok) {
+      expect(rLabel.selection).toEqual({ states: ['State1'] })
+      expect(rLabel.nextText).toBe('stateDiagram-v2\n    state "Waiting Room" as State1\n')
+    }
+  })
+
+  it('adds state with start marker on empty and non-empty canvases', async () => {
+    const r1 = await runStateOp(EMPTY_NL, o.addStandaloneState, { withStart: true })
+    expect(r1.ok).toBe(true)
+    if (r1.ok) {
+      expect(r1.selection).toEqual({ states: ['State1'] })
+      expect(r1.nextText).toBe('stateDiagram-v2\n    [*] --> State1\n')
+    }
+
+    const r2 = await runStateOp(EMPTY_NO_NL, o.addStandaloneState, { withStart: true })
+    expect(r2.ok).toBe(true)
+    if (r2.ok) {
+      expect(r2.selection).toEqual({ states: ['State1'] })
+      expect(r2.nextText).toBe('stateDiagram-v2\n    [*] --> State1')
+    }
+
+    const r3 = await runStateOp(EMPTY_NL, o.addStandaloneState, {
+      withStart: true,
+      label: 'Init'
+    })
+    expect(r3.ok).toBe(true)
+    if (r3.ok) {
+      expect(r3.selection).toEqual({ states: ['State1'] })
+      expect(r3.nextText).toBe('stateDiagram-v2\n    [*] --> State1\n    State1 : Init\n')
+    }
+
+    const rBase = await runStateOp(BASE, o.addStandaloneState, { withStart: true })
+    expect(rBase.ok).toBe(true)
+    if (rBase.ok) {
+      expect(rBase.selection).toEqual({ states: ['State1'] })
+      expect(rBase.nextText).toBe(BASE + '    [*] --> State1\n')
+    }
+  })
+
+  it('adds choice, fork, and join pseudo-states on empty and non-empty canvases', async () => {
+    for (const [type, prefix] of [
+      ['choice', 'Choice'],
+      ['fork', 'Fork'],
+      ['join', 'Join']
+    ] as const) {
+      const rEmpty = await runStateOp(EMPTY_NL, o.addStandaloneState, { type })
+      expect(rEmpty.ok).toBe(true)
+      if (rEmpty.ok) {
+        expect(rEmpty.selection).toEqual({ states: [`${prefix}1`] })
+        expect(rEmpty.nextText).toBe(`stateDiagram-v2\n    state ${prefix}1 <<${type}>>\n`)
+      }
+
+      const rNoNl = await runStateOp(EMPTY_NO_NL, o.addStandaloneState, { type })
+      expect(rNoNl.ok).toBe(true)
+      if (rNoNl.ok) {
+        expect(rNoNl.selection).toEqual({ states: [`${prefix}1`] })
+        expect(rNoNl.nextText).toBe(`stateDiagram-v2\n    state ${prefix}1 <<${type}>>`)
+      }
+
+      const rBase = await runStateOp(BASE, o.addStandaloneState, { type })
+      expect(rBase.ok).toBe(true)
+      if (rBase.ok) {
+        expect(rBase.selection).toEqual({ states: [`${prefix}1`] })
+        expect(rBase.nextText).toBe(BASE + `    state ${prefix}1 <<${type}>>\n`)
+      }
+    }
+  })
+
+  it('adds composite with child state on empty and non-empty canvases', async () => {
+    const rEmpty = await runStateOp(EMPTY_NL, o.addComposite, {})
+    expect(rEmpty.ok).toBe(true)
+    if (rEmpty.ok) {
+      expect(rEmpty.selection).toEqual({ states: ['Group1'] })
+      expect(rEmpty.nextText).toBe('stateDiagram-v2\n    state Group1 {\n        State1\n    }\n')
+      const m = parseStateDiagram(rEmpty.nextText)
+      expect(m.states.get('Group1')?.openStmt).toBeDefined()
+      expect(m.states.get('State1')?.parentScope).toBe(
+        m.stmts[m.states.get('Group1')!.openStmt!].scopeKey
+      )
+    }
+
+    const rNoNl = await runStateOp(EMPTY_NO_NL, o.addComposite, {})
+    expect(rNoNl.ok).toBe(true)
+    if (rNoNl.ok) {
+      expect(rNoNl.selection).toEqual({ states: ['Group1'] })
+      expect(rNoNl.nextText).toBe('stateDiagram-v2\n    state Group1 {\n        State1\n    }')
+    }
+
+    const rTitled = await runStateOp(EMPTY_NL, o.addComposite, { title: 'Auth Flow' })
+    expect(rTitled.ok).toBe(true)
+    if (rTitled.ok) {
+      expect(rTitled.selection).toEqual({ states: ['Group1'] })
+      expect(rTitled.nextText).toBe(
+        'stateDiagram-v2\n    state "Auth Flow" as Group1 {\n        State1\n    }\n'
+      )
+    }
+
+    const rBase = await runStateOp(BASE, o.addComposite, {})
+    expect(rBase.ok).toBe(true)
+    if (rBase.ok) {
+      expect(rBase.selection).toEqual({ states: ['Group1'] })
+      expect(rBase.nextText).toBe(BASE + '    state Group1 {\n        State1\n    }\n')
+      const rSecond = await runStateOp(rBase.nextText, o.addComposite, {})
+      expect(rSecond.ok).toBe(true)
+      if (rSecond.ok) {
+        expect(rSecond.selection).toEqual({ states: ['Group2'] })
+        expect(rSecond.nextText).toContain('state Group2 {\n        State2\n    }')
+      }
+    }
+  })
+
+  it('increments standalone state ids on non-empty canvases', async () => {
+    const first = await apply(BASE, o.addStandaloneState, { type: 'default' })
+    expect(first).toBe(BASE + '    State1\n')
+    const second = await apply(first, o.addStandaloneState, { type: 'default' })
+    expect(second).toBe(first + '    State2\n')
+  })
+})

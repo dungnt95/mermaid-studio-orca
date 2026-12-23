@@ -6,6 +6,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent
 } from 'react'
+import { CircleDot, Diamond, Folder, GitFork, Square } from 'lucide-react'
 import { compareModelWithDb, loadDb, type DbData } from '../../../../core/state/gate'
 import {
   labelToPlain,
@@ -713,6 +714,32 @@ export function StateOverlay(props: DiagramOverlayProps): React.JSX.Element | nu
     }
   }, [interactive, containerEl])
 
+  // Clicking outside commits and blurs the inline editor even when panzoom prevents default focus shift.
+  const commitInlineRef = useRef(commitInline)
+  useEffect(() => {
+    commitInlineRef.current = commitInline
+  }, [commitInline])
+  const isInlineEditing = inline !== null
+  useEffect(() => {
+    if (!isInlineEditing) return
+    const onDown = (e: PointerEvent): void => {
+      const target = e.target as Element | null
+      if (target && inlineRef.current?.contains(target)) return
+      if (target?.closest?.('.canvas-floating-toolbar, [role="toolbar"], [role="menu"]')) return
+      inlineRef.current?.blur()
+      void commitInlineRef.current()
+    }
+    const onWindowBlur = (): void => {
+      void commitInlineRef.current()
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('blur', onWindowBlur)
+    }
+  }, [isInlineEditing])
+
   // ---- Drag-to-connect ------------------------------------------------------------------------
   const startHandleDrag = (id: string, side: HandleSide, box: Box, e: ReactPointerEvent): void => {
     e.stopPropagation()
@@ -924,6 +951,61 @@ export function StateOverlay(props: DiagramOverlayProps): React.JSX.Element | nu
           </select>
         )}
       </div>
+
+      {interactive && (
+        <div
+          className="state-palette panzoom-exclude"
+          aria-label="State palette"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label="Add state"
+            onClick={() =>
+              void run(stateOps.addStandaloneState, { type: 'default' }, { autoEdit: true })
+            }
+          >
+            <Square size={15} aria-hidden="true" />
+            <span>State</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Add start"
+            onClick={() => {
+              if (singleState) void run(stateOps.addStart, { id: singleState })
+              else void run(stateOps.addStandaloneState, { withStart: true })
+            }}
+          >
+            <CircleDot size={15} aria-hidden="true" />
+            <span>Start</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Add choice"
+            onClick={() => void run(stateOps.addStandaloneState, { type: 'choice' })}
+          >
+            <Diamond size={15} aria-hidden="true" />
+            <span>Choice</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Add fork"
+            onClick={() => void run(stateOps.addStandaloneState, { type: 'fork' })}
+          >
+            <GitFork size={15} aria-hidden="true" />
+            <span>Fork / Join</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Add composite"
+            onClick={() => void run(stateOps.addComposite, {})}
+          >
+            <Folder size={15} aria-hidden="true" />
+            <span>Composite</span>
+          </button>
+        </div>
+      )}
 
       {interactive && connectFrom && (
         <div className="canvas-connect-hint panzoom-exclude" role="status">

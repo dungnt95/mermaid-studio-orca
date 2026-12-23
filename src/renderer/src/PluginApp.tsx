@@ -31,6 +31,8 @@ import {
   type CanvasSelection
 } from './canvas'
 import { composeBlockView, openBlockView, type BlockView } from './blockView'
+import { DiagramStarter } from './components/DiagramStarter'
+import { isStarterSource } from './components/starterTemplates'
 import { EditorPane, type EditorPaneHandle } from './components/EditorPane'
 import type { AutoLayoutChoice, LayoutChoice } from './components/LayoutPicker'
 import {
@@ -219,6 +221,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   const [editorView, setEditorView] = useState<EditorView | null>(null)
   const [selection, setSelection] = useState<CanvasSelection>(EMPTY_SELECTION)
   const [editMode, setEditMode] = useState(false)
+  const [starterScratch, setStarterScratch] = useState(false)
   const [themeOpen, setThemeOpen] = useState(false)
   const [layoutPickerOpen, setLayoutPickerOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -260,6 +263,8 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   const setDiagramText = useCallback((v: string) => {
     diagramTextRef.current = v
     setDiagramTextState(v)
+    if (isStarterSource(v)) setHasExportableSvg(false)
+    if (v !== '') setStarterScratch(false)
   }, [])
   const setLayoutMode = useCallback((v: LayoutMode) => {
     layoutModeRef.current = v
@@ -329,6 +334,8 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
   )
 
   const hasDiagram = !isMarkdown || blockIndex >= 0
+  const isBlankStarter = diagramText === ''
+  const showStarter = host.fileKind === 'mermaid' && !readOnly && isStarterSource(diagramText)
   const effectiveEditMode = editMode && !readOnly && !/^(json|yaml)(-beta)?$/.test(diagramKind)
   const frontmatterLayout = useMemo(
     () => (dataKind ? null : readConfigLayoutFrontmatter(diagramText)),
@@ -864,6 +871,24 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
 
   // ── Settings, undo, export ─────────────────────────────────────────────────
 
+  const startDiagram = (source?: string): void => {
+    // A host update or a paste may have reached CodeMirror before React removes the picker.
+    if (!editorView || readOnly) return
+    const current = editorView.state.doc.toString()
+    if (!isStarterSource(current)) return
+    const next = source ?? ''
+    if (next !== current) {
+      replaceDocument(editorView, next, 'input.template')
+    }
+    if (source) {
+      setStarterScratch(false)
+      setEditMode(true)
+    } else {
+      setStarterScratch(true)
+    }
+    editorView.focus()
+  }
+
   const handleStyleChange = useCallback(
     (patch: DiagramStylePatch) => {
       if (!editorView || readOnly) return
@@ -1142,8 +1167,10 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
         blocks={blockOptions}
         blockIndex={blockIndex}
         onSelectBlock={handleSelectBlock}
-        diagramKind={hasDiagram ? diagramKind : 'none'}
-        hasExportableSvg={hasDiagram && hasExportableSvg}
+        diagramKind={
+          showStarter ? (isBlankStarter ? 'blank' : 'new') : hasDiagram ? diagramKind : 'none'
+        }
+        hasExportableSvg={hasDiagram && !showStarter && hasExportableSvg}
         readOnly={readOnly}
         diagramStyle={diagramStyle}
         undoDepth={historyDepth.undoDepth}
@@ -1218,42 +1245,50 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
             />
 
             <div className="split-right" style={{ width: `${(1 - splitRatio) * 100}%` }}>
-              <PreviewPane
-                tabId={`block-${blockIndex}`}
-                text={diagramText}
-                dataKind={dataKind}
-                cursorOffset={cursorPos.offset}
-                diagramKind={diagramKind}
-                flowModel={flowParsed?.model}
-                settings={settings}
-                appearance={scheme}
-                editorView={editorView}
-                selection={selection}
-                onSelectionChange={handleCanvasSelectionChange}
-                editMode={effectiveEditMode}
-                onEditModeChange={(next) => setEditMode(next && !readOnly)}
-                layoutMode={layoutMode}
-                effectiveLayout={effectiveLayoutEngine}
-                frontmatterLayout={frontmatterLayout}
-                manualPositions={manualPositions}
-                layoutPickerOpen={layoutPickerOpen}
-                onLayoutPickerOpenChange={setLayoutPickerOpen}
-                onSelectLayout={handleSelectLayout}
-                onAutoSwitchToManual={handleAutoSwitchToManual}
-                onApplyEngineLayout={handleApplyEngineLayout}
-                onResolvedManualPositions={handleResolvedManualPositions}
-                onCommitNodeDrag={handleCommitNodeDrag}
-                onCommitNodeResize={handleCommitNodeResize}
-                onCommitNodesMove={handleCommitNodesMove}
-                onNodesDeleted={handleNodesDeleted}
-                onRevealInCode={handleRevealInCode}
-                opEffects={handleOpEffects}
-                onHasSvgChange={(has) => {
-                  setHasExportableSvg(has)
-                  setSvgTick((t) => t + 1)
-                }}
-                previewRef={previewRef}
-              />
+              {showStarter ? (
+                <DiagramStarter
+                  scratch={starterScratch && isBlankStarter}
+                  onBrowseTemplates={() => setStarterScratch(false)}
+                  onStart={startDiagram}
+                />
+              ) : (
+                <PreviewPane
+                  tabId={`block-${blockIndex}`}
+                  text={diagramText}
+                  dataKind={dataKind}
+                  cursorOffset={cursorPos.offset}
+                  diagramKind={diagramKind}
+                  flowModel={flowParsed?.model}
+                  settings={settings}
+                  appearance={scheme}
+                  editorView={editorView}
+                  selection={selection}
+                  onSelectionChange={handleCanvasSelectionChange}
+                  editMode={effectiveEditMode}
+                  onEditModeChange={(next) => setEditMode(next && !readOnly)}
+                  layoutMode={layoutMode}
+                  effectiveLayout={effectiveLayoutEngine}
+                  frontmatterLayout={frontmatterLayout}
+                  manualPositions={manualPositions}
+                  layoutPickerOpen={layoutPickerOpen}
+                  onLayoutPickerOpenChange={setLayoutPickerOpen}
+                  onSelectLayout={handleSelectLayout}
+                  onAutoSwitchToManual={handleAutoSwitchToManual}
+                  onApplyEngineLayout={handleApplyEngineLayout}
+                  onResolvedManualPositions={handleResolvedManualPositions}
+                  onCommitNodeDrag={handleCommitNodeDrag}
+                  onCommitNodeResize={handleCommitNodeResize}
+                  onCommitNodesMove={handleCommitNodesMove}
+                  onNodesDeleted={handleNodesDeleted}
+                  onRevealInCode={handleRevealInCode}
+                  opEffects={handleOpEffects}
+                  onHasSvgChange={(has) => {
+                    setHasExportableSvg(has)
+                    setSvgTick((t) => t + 1)
+                  }}
+                  previewRef={previewRef}
+                />
+              )}
             </div>
           </div>
         ) : (
@@ -1281,7 +1316,7 @@ export default function PluginApp({ host }: { host: StudioHost }): React.JSX.Ele
         )}
 
         <footer className="error-strip">
-          {hasDiagram ? (
+          {hasDiagram && !showStarter ? (
             lintError ? (
               <button
                 type="button"

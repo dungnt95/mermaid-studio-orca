@@ -49,6 +49,7 @@ describe('architecture canvas', () => {
       onIcon: vi.fn(),
       onMove: vi.fn(),
       onRename: vi.fn(),
+      onSwitchKind: vi.fn(),
       onDuplicate: vi.fn(),
       onAddInside: vi.fn(),
       onUngroup: vi.fn(),
@@ -233,6 +234,155 @@ describe('architecture canvas', () => {
     const handle = host.querySelector('[aria-label="Connect A R"]')!
     await act(async () => handle.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })))
     expect(host.querySelector('[data-testid="architecture-ghost"]')).not.toBeNull()
+    container.remove()
+  })
+  it('adds a service from the palette on an empty architecture-beta diagram', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const source = 'architecture-beta\n'
+    host = document.createElement('div')
+    document.body.append(host)
+    const container = document.createElement('div')
+    container.innerHTML = '<svg></svg>'
+    document.body.append(container)
+    rect(container, 0, 0, 800, 600)
+    const svg = container.querySelector('svg')!
+    const view = new EditorView({ state: EditorState.create({ doc: source }) })
+    root = createRoot(host)
+    await act(async () =>
+      root!.render(
+        <ArchitectureOverlay
+          text={source}
+          svgRoot={svg}
+          containerEl={container}
+          panzoomTransform={{ x: 0, y: 0, scale: 1 }}
+          editorView={view}
+          editMode
+          onEditModeChange={() => {}}
+          readOnlyReason={null}
+          spacePanning={false}
+        />
+      )
+    )
+    const palette = host.querySelector('.architecture-palette')
+    expect(palette).not.toBeNull()
+    const addServiceBtn = palette!.querySelector<HTMLButtonElement>('[aria-label="Add service"]')!
+    expect(addServiceBtn.querySelector('svg')).not.toBeNull()
+    await act(async () => {
+      addServiceBtn.click()
+      await vi.waitFor(() => expect(view.state.doc.toString()).toContain('service S1'), {
+        timeout: 5000
+      })
+    })
+    view.destroy()
+    container.remove()
+  })
+  it('clears selection and commits/blurs inline edit when clicking empty canvas', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const source = 'architecture-beta\nservice A(server)[Alpha]\n'
+    host = document.createElement('div')
+    document.body.append(host)
+    const container = document.createElement('div')
+    container.innerHTML = '<svg><g data-ast="service:A"></g></svg>'
+    document.body.append(container)
+    rect(container, 0, 0, 800, 600)
+    const svg = container.querySelector('svg')!
+    rect(svg.querySelector('[data-ast="service:A"]')!, 100, 100, 80, 60)
+    const view = new EditorView({ state: EditorState.create({ doc: source }) })
+    root = createRoot(host)
+    await act(async () =>
+      root!.render(
+        <ArchitectureOverlay
+          text={source}
+          svgRoot={svg}
+          containerEl={container}
+          panzoomTransform={{ x: 0, y: 0, scale: 1 }}
+          editorView={view}
+          editMode
+          onEditModeChange={() => {}}
+          readOnlyReason={null}
+          spacePanning={false}
+        />
+      )
+    )
+    const item = host.querySelector<HTMLElement>('[data-architecture-id="A"]')!
+    await act(async () => item.click())
+    expect(host.querySelector('[role="toolbar"]')).not.toBeNull()
+
+    // Click empty canvas clears selection and hides toolbar.
+    await act(async () => {
+      container.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 })
+      )
+      container.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 10, clientY: 10 }))
+    })
+    expect(host.querySelector('[role="toolbar"]')).toBeNull()
+
+    // Double-click opens inline edit; outside pointerdown (even with preventDefault) commits, blurs, and deselects.
+    await act(async () => item.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    const input = host.querySelector<HTMLInputElement>('.architecture-inline')!
+    expect(input).not.toBeNull()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, 'Renamed')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      container.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })
+      )
+      await vi.waitFor(() => expect(view.state.doc.toString()).toContain('[Renamed]'), {
+        timeout: 5000
+      })
+    })
+    expect(host.querySelector('.architecture-inline')).toBeNull()
+    expect(host.querySelector('[role="toolbar"]')).toBeNull()
+    view.destroy()
+    container.remove()
+  })
+  it('switches a service to a junction and back from the toolbar without losing edges', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const source =
+      'architecture-beta\nservice A(server)[Alpha]\nservice S2(database)[Beta]\nA:R --> L:S2\n'
+    host = document.createElement('div')
+    document.body.append(host)
+    const container = document.createElement('div')
+    container.innerHTML =
+      '<svg><g data-ast="service:A"></g><g data-ast="service:S2"></g><path data-ast="edge:A-&gt;S2"></path></svg>'
+    document.body.append(container)
+    rect(container, 0, 0, 800, 600)
+    const svg = container.querySelector('svg')!
+    rect(svg.querySelector('[data-ast="service:A"]')!, 100, 100, 80, 60)
+    rect(svg.querySelector('[data-ast="service:S2"]')!, 300, 100, 80, 60)
+    const view = new EditorView({ state: EditorState.create({ doc: source }) })
+    root = createRoot(host)
+    await act(async () =>
+      root!.render(
+        <ArchitectureOverlay
+          text={source}
+          svgRoot={svg}
+          containerEl={container}
+          panzoomTransform={{ x: 0, y: 0, scale: 1 }}
+          editorView={view}
+          editMode
+          onEditModeChange={() => {}}
+          readOnlyReason={null}
+          spacePanning={false}
+        />
+      )
+    )
+    await act(async () => host!.querySelector<HTMLElement>('[data-architecture-id="A"]')!.click())
+    const toJunctionBtn = [...host.querySelectorAll('button')].find(
+      (b) => b.textContent === 'To junction'
+    )!
+    expect(toJunctionBtn).toBeDefined()
+    await act(async () => {
+      toJunctionBtn.click()
+      await vi.waitFor(() => expect(view.state.doc.toString()).toContain('junction A\n'), {
+        timeout: 5000
+      })
+    })
+    expect(view.state.doc.toString()).toContain('A:R --> L:S2')
+    view.destroy()
     container.remove()
   })
 })

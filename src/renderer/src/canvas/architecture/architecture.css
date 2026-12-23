@@ -13,7 +13,34 @@
   box-shadow: var(--tb-shadow);
   pointer-events: auto;
 }
-.architecture-palette button,
+.architecture-palette button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--tb-pill, var(--bg-surface));
+  color: var(--text-primary);
+  padding: 5px 9px;
+  cursor: pointer;
+  font: 500 12px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+}
+.architecture-palette button svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+.architecture-palette button:hover:not(:disabled) {
+  background: var(--tb-hover, var(--bg-hover));
+}
+.architecture-palette button:hover:not(:disabled) svg {
+  color: var(--text-primary);
+}
+.architecture-palette button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .architecture-toolbar button,
 .architecture-toolbar select {
   border: 0;
@@ -24,7 +51,6 @@
   cursor: pointer;
   font: inherit;
 }
-.architecture-palette button:hover,
 .architecture-toolbar button:hover {
   background: var(--tb-hover, var(--bg-hover));
 }
@@ -109,4 +135,21 @@
   inset: 0;
   z-index: 20;
   pointer-events: auto;
+}
+.architecture-junction-hit::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: var(--bg-canvas, var(--bg-surface));
+  pointer-events: none;
+}
+.architecture-junction-hit:hover::after,
+.architecture-junction-hit.is-selected::after {
+  border-color: var(--accent);
 }

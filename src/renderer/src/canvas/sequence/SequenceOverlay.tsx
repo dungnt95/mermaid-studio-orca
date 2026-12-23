@@ -36,11 +36,12 @@ import {
   type SeqSelection,
   type Slot
 } from '../../../../core/sequence'
+import { ArrowRight, SquareUserRound, StickyNote, User } from 'lucide-react'
 import { shortcutKeys } from '../../shortcuts'
 import type { DiagramOverlayProps } from '../diagramEditors'
 import type { Box } from '../adapter'
 import { dispatchPatches } from '../opRunner'
-import { AutonumberIcon, PlusIcon } from './SequenceIcons'
+import { AutonumberIcon } from './SequenceIcons'
 import { locateSequence, rowYs, type SeqGeometry } from './geometry'
 import { MessageToolbar, NoteToolbar, ParticipantToolbar, type SeqMenu } from './SequenceToolbar'
 import { ToolbarTooltips } from '../toolbar/Tooltip'
@@ -454,6 +455,27 @@ export function SequenceOverlay(props: DiagramOverlayProps): JSX.Element | null 
     void exec(addParticipant, {}, { edit: true })
   }, [exec])
 
+  const addActorNow = useCallback(() => {
+    void exec(addParticipant, { kind: 'actor' }, { edit: true })
+  }, [exec])
+
+  const addMessageNow = useCallback(() => {
+    const { model: m, selection: s } = latest.current
+    if (m.actors.length === 0) return
+    const fromIdx = s?.kind === 'participant' ? m.actors.findIndex((a) => a.id === s.id) : 0
+    const idx = fromIdx >= 0 ? fromIdx : 0
+    const from = m.actors[idx].id
+    const to = m.actors.length >= 2 ? m.actors[(idx + 1) % m.actors.length].id : from
+    void exec(addMessage, { from, to, boundary: m.stmts.length, bias: 'after' }, { edit: true })
+  }, [exec])
+
+  const addNoteNow = useCallback(() => {
+    const { model: m, selection: s } = latest.current
+    if (m.actors.length === 0) return
+    const actor = s?.kind === 'participant' ? s.id : m.actors[0].id
+    void exec(addNote, { actor, placement: 'right of' }, { edit: true })
+  }, [exec])
+
   const deleteSelection = useCallback(async () => {
     const s = latest.current.selection
     if (!s) return
@@ -815,34 +837,63 @@ export function SequenceOverlay(props: DiagramOverlayProps): JSX.Element | null 
             {lockReason ? 'Read-only' : editMode ? 'Edit Mode' : 'Edit'}
           </button>
           {editMode && (
-            <>
-              <button
-                type="button"
-                className={`canvas-mode-pill ${autonumber ? 'is-active' : ''}`}
-                aria-pressed={autonumber}
-                aria-label="Toggle autonumber"
-                data-tip="Number the messages"
-                onClick={() => void exec(toggleAutonumber, undefined as never)}
-              >
-                <span className="seq-pill-icon">
-                  <AutonumberIcon />
-                </span>
-                Autonumber
-              </button>
-              <button
-                type="button"
-                className="canvas-mode-pill"
-                aria-label="Add participant"
-                data-tip={tipLabel('Add participant', 'Tab')}
-                onClick={addParticipantNow}
-              >
-                <span className="seq-pill-icon">
-                  <PlusIcon />
-                </span>
-                Participant
-              </button>
-            </>
+            <button
+              type="button"
+              className={`canvas-mode-pill ${autonumber ? 'is-active' : ''}`}
+              aria-pressed={autonumber}
+              aria-label="Toggle autonumber"
+              data-tip="Number the messages"
+              onClick={() => void exec(toggleAutonumber, undefined as never)}
+            >
+              <span className="seq-pill-icon">
+                <AutonumberIcon />
+              </span>
+              Autonumber
+            </button>
           )}
+        </div>
+      )}
+
+      {editMode && (
+        <div
+          className="sequence-palette panzoom-exclude"
+          aria-label="Sequence palette"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label="Add participant"
+            data-tip={tipLabel('Add participant', 'Tab')}
+            onClick={addParticipantNow}
+          >
+            <SquareUserRound size={15} aria-hidden="true" />
+            Participant
+          </button>
+          <button type="button" aria-label="Add actor" data-tip="Add actor" onClick={addActorNow}>
+            <User size={15} aria-hidden="true" />
+            Actor
+          </button>
+          <button
+            type="button"
+            aria-label="Add message"
+            data-tip={model.actors.length === 0 ? 'Add a participant first' : 'Add message'}
+            disabled={model.actors.length === 0}
+            onClick={addMessageNow}
+          >
+            <ArrowRight size={15} aria-hidden="true" />
+            Message
+          </button>
+          <button
+            type="button"
+            aria-label="Add note"
+            data-tip={model.actors.length === 0 ? 'Add a participant first' : 'Add note'}
+            disabled={model.actors.length === 0}
+            onClick={addNoteNow}
+          >
+            <StickyNote size={15} aria-hidden="true" />
+            Note
+          </button>
         </div>
       )}
 

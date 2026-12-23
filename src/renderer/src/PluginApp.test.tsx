@@ -50,6 +50,7 @@ vi.mock('./components/PreviewPane', () => ({
 }))
 
 import PluginApp from './PluginApp'
+import { NEW_FILE_TEMPLATE } from './components/starterTemplates'
 
 interface HostHarness {
   host: StudioHost
@@ -58,9 +59,11 @@ interface HostHarness {
   emitColorScheme: (scheme: 'light' | 'dark') => void
 }
 
-function createMarkdownHost(
+function createHost(
+  fileKind: StudioHost['fileKind'],
   initialText: string,
-  initialLayout: LayoutSidecar | null = null
+  initialLayout: LayoutSidecar | null = null,
+  readOnly = false
 ): HostHarness {
   const changes: DocValue[] = []
   let replaceHandler: ((value: DocValue, info: ReplaceInfo) => void) | null = null
@@ -69,9 +72,9 @@ function createMarkdownHost(
 
   const host: StudioHost = {
     kind: 'orca',
-    fileKind: 'markdown',
+    fileKind,
     initial: { text: initialText, layout: initialLayout },
-    readOnly: false,
+    readOnly,
     change(next) {
       changes.push(next)
     },
@@ -109,6 +112,13 @@ function createMarkdownHost(
       schemeHandler?.(scheme)
     }
   }
+}
+
+function createMarkdownHost(
+  initialText: string,
+  initialLayout: LayoutSidecar | null = null
+): HostHarness {
+  return createHost('markdown', initialText, initialLayout)
 }
 
 const TWO_BLOCK_MARKDOWN = [
@@ -329,5 +339,46 @@ describe('PluginApp', () => {
       container.querySelector('[data-testid="mock-preview"]')?.getAttribute('data-layout-mode')
     ).toBe('auto')
     expect(findBlocksSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows DiagramStarter for the unmodified New Mermaid guide template and empty files', async () => {
+    const guideHost = createHost('mermaid', NEW_FILE_TEMPLATE)
+    const container = await renderApp(guideHost.host)
+
+    expect(container.querySelector('[aria-label="New diagram"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="mock-preview"]')).toBeNull()
+    expect(container.querySelector('.kind-badge')?.textContent).toBe('new')
+    expect(
+      (container.querySelector('[data-testid="export-menu"]') as HTMLButtonElement | null)?.disabled
+    ).toBe(true)
+
+    // Editing a single line leaves starter mode immediately without overwriting user text.
+    const edited = NEW_FILE_TEMPLATE.replace('Open Mermaid Studio', 'Custom Step')
+    await act(async () => {
+      mocks.editorProps?.onChange(edited, false)
+    })
+    expect(container.querySelector('[aria-label="New diagram"]')).toBeNull()
+    expect(container.querySelector('[data-testid="mock-preview"]')?.getAttribute('data-text')).toBe(
+      edited
+    )
+  })
+
+  it('renders the guide flowchart directly when read-only or embedded in Markdown', async () => {
+    const readOnlyHost = createHost('mermaid', NEW_FILE_TEMPLATE, null, true)
+    const roContainer = await renderApp(readOnlyHost.host)
+    expect(roContainer.querySelector('[aria-label="New diagram"]')).toBeNull()
+    expect(roContainer.querySelector('[data-testid="mock-preview"]')).not.toBeNull()
+
+    await act(async () => {
+      mountedRoot?.unmount()
+      mountedRoot = null
+    })
+    mountedContainer?.remove()
+    mountedContainer = null
+
+    const mdHost = createMarkdownHost(`\`\`\`mermaid\n${NEW_FILE_TEMPLATE}\`\`\`\n`)
+    const mdContainer = await renderApp(mdHost.host)
+    expect(mdContainer.querySelector('[aria-label="New diagram"]')).toBeNull()
+    expect(mdContainer.querySelector('[data-testid="mock-preview"]')).not.toBeNull()
   })
 })

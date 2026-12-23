@@ -25,12 +25,12 @@ interface ParsedNode {
   children: number[]
 }
 
-/** Mermaid's mindmap node tree for `text` (throws Mermaid's own error when it does not parse). */
-export async function extractMindmapTree(text: string): Promise<MindmapTree> {
+/** Mermaid's mindmap node tree for `text`, or `null` for a valid empty mindmap. */
+export async function extractMindmapTreeOptional(text: string): Promise<MindmapTree | null> {
   const parsed = await prepareMermaid(text)
   const model = parsed.parse.model as unknown as { nodes?: ParsedNode[] }
   const nodes = model.nodes
-  if (!nodes?.length) throw new Error('Mermaid produced an empty mindmap.')
+  if (!nodes?.length) return null
   const shapes: Record<string, MindmapShape> = {
     default: 'default',
     rect: 'square',
@@ -55,6 +55,13 @@ export async function extractMindmapTree(text: string): Promise<MindmapTree> {
     return tree
   }
   return toTree(0)
+}
+
+/** Mermaid's mindmap node tree for `text` (throws Mermaid's own error when it does not parse). */
+export async function extractMindmapTree(text: string): Promise<MindmapTree> {
+  const tree = await extractMindmapTreeOptional(text)
+  if (!tree) throw new Error('Mermaid produced an empty mindmap.')
+  return tree
 }
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
@@ -93,13 +100,13 @@ export type GateResult = { ok: true } | { ok: false; error: string }
  * when the new text does not parse or Mermaid's tree differs from the promise.
  */
 export async function verifyMindmapOp(
-  before: string | MindmapTree,
+  before: string | MindmapTree | null,
   after: string,
-  expect: (before: MindmapTree) => MindmapTree
+  expect: (before: MindmapTree | null) => MindmapTree
 ): Promise<GateResult> {
-  let beforeTree: MindmapTree
+  let beforeTree: MindmapTree | null
   try {
-    beforeTree = typeof before === 'string' ? await extractMindmapTree(before) : before
+    beforeTree = typeof before === 'string' ? await extractMindmapTreeOptional(before) : before
   } catch (err) {
     return { ok: false, error: `Current diagram does not parse: ${firstLine(err)}` }
   }
@@ -109,7 +116,16 @@ export async function verifyMindmapOp(
   } catch (err) {
     return { ok: false, error: `Mermaid rejected the edit: ${firstLine(err)}` }
   }
-  const diffs = diffTrees(expect(beforeTree), afterTree)
+  let expected: MindmapTree
+  try {
+    expected = expect(beforeTree)
+  } catch (err) {
+    return {
+      ok: false,
+      error: `The edit would change the diagram unexpectedly (${firstLine(err)}).`
+    }
+  }
+  const diffs = diffTrees(expected, afterTree)
   if (diffs.length > 0) {
     return { ok: false, error: `The edit would change the diagram unexpectedly (${diffs[0]}).` }
   }
